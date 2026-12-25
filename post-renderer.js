@@ -219,7 +219,7 @@ function createPostElement(post, ctx, isThreadRoot = false, isQuoteModal = false
     const embedHtml = buildEmbed(post.embed, imgClass, postIsNsfw, 0, imageDisplayStyle);
 
     const repostHtml = (reason?.$type === 'app.bsky.feed.defs#reasonRepost')
-        ? `<div style="font-size:.85em;color:gray;margin-bottom:4px;font-weight:bold;">${t('reposted_by', reason.by.displayName || reason.by.handle)}</div>`
+        ? `<div style="font-size:.85em;color:gray;margin-bottom:4px;font-weight:bold;">${escHTML(t('reposted_by', reason.by.displayName || reason.by.handle))}</div>`
         : '';
 
     const isBookmarked = aeruneBookmarks.has(post.uri) || !!pv.bookmark;
@@ -245,7 +245,7 @@ function createPostElement(post, ctx, isThreadRoot = false, isQuoteModal = false
     // ISO文字列をそのままtitle属性に入れ、ホバーで絶対時刻を見られるようにする
     const absTitle = rawTs ? escAttr(formatAbsolute(new Date(rawTs))) : '';
     const tsHtml = tsText
-        ? `<span class="post-timestamp" data-ts="${rawTs}" title="${absTitle}" style="color:gray;font-size:.78em;margin-left:auto;white-space:nowrap;flex-shrink:0;padding-left:6px;">${escAttr(tsText)}</span>`
+        ? `<span class="post-timestamp" data-ts="${escAttr(rawTs)}" title="${absTitle}" style="color:gray;font-size:.78em;margin-left:auto;white-space:nowrap;flex-shrink:0;padding-left:6px;">${escAttr(tsText)}</span>`
         : '';
     const div = document.createElement('div');
     div.className = 'post';

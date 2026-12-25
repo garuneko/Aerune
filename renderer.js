@@ -4067,8 +4067,8 @@ async function setupLoggedInUI() {
         const el = document.getElementById('profile-snippet');
         if (el) el.innerHTML =
             `<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">` +
-            `<img src="${res.data.avatar}" style="width:40px;height:40px;border-radius:50%;">` +
-            `<strong>${res.data.displayName || res.data.handle}</strong></div>`;
+            `<img src="${escAttr(res.data.avatar||'')}" style="width:40px;height:40px;border-radius:50%;">` +
+            `<strong>${escHTML(res.data.displayName || res.data.handle)}</strong></div>`;
     } catch {}
     renderAccountList();
     renderFeedControls();
@@ -4183,7 +4183,7 @@ window.showListModal = (title, fetcher, type, options = {}) => {
         body.textContent = '';
         body.appendChild(frag);
     }).catch(err => {
-        body.innerHTML = `<div style="color:red;padding:20px;">Error: ${err.message}</div>`;
+        body.innerHTML = `<div style="color:red;padding:20px;">Error: ${escHTML(err.message)}</div>`;
     });
 };
 

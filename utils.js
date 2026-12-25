@@ -84,7 +84,8 @@ function linkify(text) {
     if (!text) return '';
     
     // 1. XSS対策（エスケープ処理）
-    let html = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    // URL は属性値（data-ext）にも入るため、引用符も含めてエスケープする
+    let html = escHTML(text);
 
     // 2. URL、メールアドレス、メンションをまとめて判定する正規表現
     // グループ1: URL (http/https)

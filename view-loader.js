@@ -551,7 +551,7 @@ class ViewLoader {
             
             renderPosts(feedItems.filter(item => !this.isMutedItem(item)), this.els.bookmarksView, ctx);
         } catch (e) { 
-            this.els.bookmarksView.innerHTML = `<div style="padding:20px;text-align:center;color:red;">${ctx.t('bookmark_failed')}<br><small style="color:gray;">${e.message}</small></div>`; 
+            this.els.bookmarksView.innerHTML = `<div style="padding:20px;text-align:center;color:red;">${ctx.t('bookmark_failed')}<br><small style="color:gray;">${escHTML(e.message)}</small></div>`;
         }
     }
 
@@ -687,7 +687,7 @@ class ViewLoader {
         } catch (e) {
             console.error('loadProfile:', e);
             if (!isAppend && header) {
-                header.innerHTML = `<div style="padding:20px; text-align:center; color:red;">Failed to load profile.<br><small style="color:gray;">${e.message}</small></div>`;
+                header.innerHTML = `<div style="padding:20px; text-align:center; color:red;">Failed to load profile.<br><small style="color:gray;">${escHTML(e.message)}</small></div>`;
             }
         } finally {
             this.isLoading = false;
