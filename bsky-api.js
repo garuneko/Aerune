@@ -437,12 +437,14 @@ class BskyAPI {
         });
     }
 
-    async putRepoRecord(collection, rkey, record) {
+    // swapCid を渡すと、保存先の内容がその版のままのときだけ書き換える
+    async putRepoRecord(collection, rkey, record, swapCid = undefined) {
         return await this.agent.com.atproto.repo.putRecord({
             repo: this.session.did,
             collection,
             rkey,
-            record
+            record,
+            ...(swapCid ? { swapRecord: swapCid } : {})
         });
     }
 

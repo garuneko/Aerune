@@ -1,6 +1,7 @@
 // post-renderer.js (v2.0.2: timestamp display, render optimization)
 const { escAttr, escHTML, renderRichText } = require('./utils.js');
 const { threadConnectionFlags } = require('./display-utils.js');
+const { canEditPost, editTimeRemaining, formatTimeRemaining, imageAlts } = require('./post-edit.js');
 
 // Stores for event delegation
 const postStore = new Map();
@@ -201,6 +202,37 @@ function buildEmbed(embed, imgClass, isNsfw = false, depth = 0, imageDisplayStyl
     return '';
 }
 
+// ─── 編集 ─────────────────────────────────────────────────────────
+function renderEditedMark(post, t) {
+    if (!post.editedAt) return '';
+    return `<span class="post-edited" title="${escAttr(t('edited_at', formatAbsolute(new Date(post.editedAt))))}">${escHTML(t('edited'))}</span>`;
+}
+
+function renderEditButton(post, { api, t, getIcon }) {
+    if (!canEditPost(post, api.session?.did)) return '';
+    const label = escAttr(t('edit_post'));
+    return `<button class="action-btn post-edit-btn" data-act="edit" title="${label}" aria-label="${label}">` +
+        `${getIcon('edit')}<span class="post-edit-time">${formatTimeRemaining(editTimeRemaining(post))}</span></button>`;
+}
+
+// 編集されたポストを、いま画面に出ている場所すべてで差し替える
+function applyEditedPost(post, { t }) {
+    setStoreWithLimit(postStore, post.uri, post);
+    for (const el of document.querySelectorAll(`.post[data-uri="${CSS.escape(post.uri)}"]`)) {
+        if (el.dataset.rootUri === post.uri) el.dataset.rootCid = post.cid;
+        el.dataset.cid = post.cid;
+        const text = el.querySelector('.post-content > .post-text');
+        if (text) text.innerHTML = renderRichText(post.record);
+        el.querySelector('.post-edited')?.remove();
+        el.querySelector('.post-timestamp')?.insertAdjacentHTML('afterend', renderEditedMark(post, t));
+        el.querySelector('.post-edit-btn')?.remove();
+        const alts = imageAlts(post.embed);
+        el.querySelectorAll('.post-content > .post-images > img').forEach((img, i) => {
+            img.alt = img.title = alts[i] || '';
+        });
+    }
+}
+
 // ─── メインのポスト要素生成 ──────────────────────────────────────
 function createPostElement(post, ctx, isThreadRoot = false, isQuoteModal = false, reason = null) {
     if (!post?.author) return document.createElement('div');
@@ -235,7 +267,11 @@ function createPostElement(post, ctx, isThreadRoot = false, isQuoteModal = false
     }
 
     const deleteHtml = isMe
-        ? `<button class="action-btn" data-act="delete" style="margin-left:auto;">${getIcon('trash')}</button>`
+        ? `<button class="action-btn" data-act="delete">${getIcon('trash')}</button>`
+        : '';
+
+    const ownerHtml = isMe
+        ? `<span class="post-owner-actions">${isQuoteModal ? '' : renderEditButton(post, ctx)}${deleteHtml}</span>`
         : '';
 
     // ─── 投稿日時 ────────────────────────────────────────────────
@@ -267,6 +303,7 @@ function createPostElement(post, ctx, isThreadRoot = false, isQuoteModal = false
                 `<strong>${escAttr(au.displayName||au.handle)}</strong>` +
                 `<span style="color:gray;">@${escAttr(au.handle)}</span>` +
                 tsHtml +
+                renderEditedMark(post, t) +
             `</div>` +
             `<div class="post-text">${renderRichText(post.record || post.value)}</div>` +
             embedHtml +
@@ -276,7 +313,7 @@ function createPostElement(post, ctx, isThreadRoot = false, isQuoteModal = false
                 `<button class="action-btn" data-act="quote">${getIcon('quote')}</button>` +
                 `<button class="action-btn${pv.like ? ' liked' : ''}" data-act="like">${getIcon('like')} ${post.likeCount||0}</button>` +
                 bmHtml +
-                deleteHtml +
+                ownerHtml +
             `</div>` +
         `</div>`;
 
@@ -306,4 +343,4 @@ function renderPosts(posts, container, ctx, isAppend = false) {
 }
 
 // 💡 formatRelative などを外部に公開する！
-module.exports = { createPostElement, renderPosts, getPost, getQuote, getImageSet, clearStores, formatRelative, formatAbsolute };
+module.exports = { createPostElement, applyEditedPost, renderPosts, getPost, getQuote, getImageSet, clearStores, formatRelative, formatAbsolute };

@@ -189,6 +189,24 @@
         </form>
     </div>
 
+    <div id="edit-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="edit-title">
+        <form id="edit-form" class="modal-content report-content">
+            <div class="edit-header">
+                <h3 id="edit-title" data-i18n="edit_post">ポストを編集</h3>
+                <span id="edit-time" class="edit-time"></span>
+            </div>
+            <textarea id="edit-text" rows="6" aria-labelledby="edit-title"></textarea>
+            <div id="edit-count" class="edit-count"></div>
+            <div id="edit-images"></div>
+            <p class="edit-rule" data-i18n="edit_rule">編集できるのは、投稿から5分以内に1回だけです。</p>
+            <p id="edit-message" class="danger-text" role="alert"></p>
+            <div class="report-actions">
+                <button type="button" id="edit-cancel" data-i18n="cancel">キャンセル</button>
+                <button type="submit" id="edit-save">保存</button>
+            </div>
+        </form>
+    </div>
+
     <div id="ctx-menu" class="ctx-menu hidden"></div>
 
     <script src="renderer.bundle.js"></script>

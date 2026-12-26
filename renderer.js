@@ -6,9 +6,11 @@ const { hasSelection, compressImage, downloadImage, linkify, renderRichText, esc
 const Navigation = require('./navigation.js');
 const BskyAPI = require('./bsky-api.js');
 const { ICON_CACHE, translations } = require('./constants.js');
-const { createPostElement, renderPosts, getPost: getStoredPost, getQuote: getStoredQuote, getImageSet, clearStores, formatRelative } = require('./post-renderer.js');
+const { createPostElement, applyEditedPost, renderPosts, getPost: getStoredPost, getQuote: getStoredQuote, getImageSet, clearStores, formatRelative } = require('./post-renderer.js');
 const AppActions = require('./actions.js');
 const ViewLoader = require('./view-loader.js');
+const EditComposer = require('./edit-composer.js');
+const { canEditPost } = require('./post-edit.js');
 
 // 本体側の窓口（preload.js）。画面から Node.js や Electron には直接触れない。
 const host = window.aeruneHost;
@@ -2584,7 +2586,7 @@ function goBack() {
 }
 
 // ─── モジュール初期化 ─────────────────────────────────────────────
-let viewLoader, actions;
+let viewLoader, actions, editComposer;
 
 function initModules() {
     viewLoader = new ViewLoader(api, getRenderContext, els, currentTimelineSource);
@@ -2600,6 +2602,13 @@ function initModules() {
         },
         profile:   actor => viewLoader.loadProfile(actor)
     }, saveAccounts, nav);
+    editComposer = new EditComposer(api, t, {
+        getPost: getStoredPost,
+        onSaved: post => {
+            applyEditedPost(post, { t });
+            showToast(t('edit_saved'));
+        }
+    });
 }
 
 // ─── グローバル公開 (必要最小限) ──────────────────────────────────
@@ -3452,6 +3461,10 @@ function installDelegates() {
                 actions.toggleBookmark(post);
                 break;
             }
+            case 'edit': {
+                if (post) editComposer.open(post);
+                break;
+            }
             case 'delete': {
                 if (confirm(t('delete_confirm'))) {
                     postEl.style.display = 'none';
@@ -3568,6 +3581,7 @@ function installDelegates() {
         ];
         if (isMe2) {
             opts.push({ divider: true });
+            if (canEditPost(post, api.session?.did)) opts.push({ label: t('edit_post'), action: () => editComposer.open(post) });
             opts.push({ label: `${t('ctx_pin')} / ${t('ctx_unpin')}`, action: () => actions.togglePin(post) });
         } else {
             opts.push({ divider: true });
@@ -5047,6 +5061,8 @@ async function initApp() {
         }
         if (e.key === 'Escape' && askTextFinish) {
             askTextFinish(null);
+        } else if (e.key === 'Escape' && editComposer?.isOpen) {
+            if (!e.isComposing) editComposer.cancel();
         } else if (e.key === 'Escape') {
             resetPostForm();
             els.quoteModal?.classList.add('hidden');
