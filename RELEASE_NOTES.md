@@ -1,25 +1,22 @@
-# Aerune 2.6.0
+# Aerune 2.7.0
 
-リリース日 / Release date: 2026-12-26
+リリース日 / Release date: （公開日に記入）
 
 ## 日本語
 
-アプリの土台を新しくして、安全性を高めた版です。
+ポストの編集機能を追加した版です。
 
 ### 主な変更
 
-- 画面の表示に使う部分から、パソコンのファイルなどに直接触れないようにしました。
-- リンクは、Webとメールのものだけを、既定のブラウザやメールアプリで開くようにしました。
-- Electronを34から45に更新しました。
-- 投稿の動画を、アプリの中で再生できるようにしました。
-- 投稿のメニューからDMを送れない不具合を修正しました。
-- 保存してあるログイン情報を読み込めなかったときに、読み込み直せるようにしました。読み込めなかった情報は消さずに残します。
-- 動画の圧縮を途中でやめたときに、一時ファイルが残ることがある問題を修正しました。
+- 投稿から5分以内なら、鉛筆のボタンから本文と画像の説明（ALT）を直せます。
+- 編集できるのは、1つのポストにつき1回です。
+- 編集されたポストには「編集済み」と表示されます。
+- 編集では、リンク、メンション、ハッシュタグの変更や追加、削除はできません。
+- アカウントを作ってから7日間は編集できません。
 
-### 動作環境の変更
+### 動作環境
 
-- macOS版は、macOS 13 (Ventura) 以降が必要です。macOS 11・12では、2.5.9をお使いください。
-- Windows版は、これまでどおりWindows 10以降で使えます。
+- macOS 13 (Ventura) 以降、Windows 10以降で使えます。2.6.0から変わりはありません。
 
 ### 配布形式
 
@@ -28,22 +25,19 @@
 
 ## English
 
-This release updates Aerune's foundation and improves security.
+This release adds post editing.
 
 ### Highlights
 
-- The part of the app that displays content can no longer access your computer's files directly.
-- Only web and mail links are opened, always in your default browser or mail app.
-- Updated Electron from 34 to 45.
-- Videos in posts now play inside the app.
-- Fixed sending a post by DM from the post menu.
-- If your saved login cannot be read, you can now try again. The unreadable data is kept, not deleted.
-- Fixed temporary files sometimes being left behind after video compression was cancelled.
+- Within 5 minutes of posting, use the pencil button to change the text and image descriptions (ALT).
+- Each post can be edited once.
+- Edited posts are marked as edited.
+- Links, mentions and hashtags cannot be changed, added or removed.
+- Accounts less than 7 days old cannot edit posts yet.
 
 ### System requirements
 
-- The macOS version now requires macOS 13 (Ventura) or later. On macOS 11 or 12, please keep using 2.5.9.
-- The Windows version still supports Windows 10 or later.
+- macOS 13 (Ventura) or later, or Windows 10 or later. Unchanged from 2.6.0.
 
 ### Distribution
 
