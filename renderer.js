@@ -1,10 +1,6 @@
 // renderer.js 
 // Aerune メインエントリーポイント
 
-const { clipboard, ipcRenderer, shell, webUtils } = require('electron');
-const nodeFs = require('fs');
-const nodeOs = require('os');
-const nodePath = require('path');
 const { RichText } = require('@atproto/api');
 const { hasSelection, compressImage, downloadImage, linkify, renderRichText, escHTML, escAttr } = require('./utils.js');
 const Navigation = require('./navigation.js');
@@ -13,7 +9,9 @@ const { ICON_CACHE, translations } = require('./constants.js');
 const { createPostElement, renderPosts, getPost: getStoredPost, getQuote: getStoredQuote, getImageSet, clearStores, formatRelative } = require('./post-renderer.js');
 const AppActions = require('./actions.js');
 const ViewLoader = require('./view-loader.js');
-const appPackage = require('./package.json');
+
+// 本体側の窓口（preload.js）。画面から Node.js や Electron には直接触れない。
+const host = window.aeruneHost;
 
 // ─── グローバル状態 ───────────────────────────────────────────────
 const api = new BskyAPI();
@@ -1386,96 +1384,46 @@ function formatDuration(seconds) {
     return String(Math.round(seconds || 0));
 }
 
-function localFfmpegPath() {
-    if (process.env.AERUNE_FFMPEG_PATH) return process.env.AERUNE_FFMPEG_PATH;
-    const platformDir = `${process.platform}-${process.arch}`;
-    const exe = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
-    const base = process.defaultApp ? __dirname : process.resourcesPath;
-    return nodePath.join(base, process.defaultApp ? 'vendor' : 'bin', 'ffmpeg', platformDir, exe);
-}
-
-function canCompressVideoLocally() {
-    const supportedPlatform = (process.platform === 'darwin' && process.arch === 'arm64') ||
-        (process.platform === 'win32' && process.arch === 'x64');
-    return supportedPlatform && nodeFs.existsSync(localFfmpegPath());
-}
-
-function videoFilePath(file) {
-    try {
-        return webUtils?.getPathForFile?.(file) || file?.path || '';
-    } catch {
-        return file?.path || '';
-    }
-}
-
-function safeVideoFileName(name) {
-    const base = String(name || 'input-video').replace(/[^\w.-]+/g, '_').slice(0, 80);
-    return base || 'input-video';
-}
-
-async function materializeVideoInput(video) {
-    if (video.sourcePath) return { inputPath: video.sourcePath, cleanup: async () => {} };
-    if (!video.file && !video.blob) throw new Error('Video source is missing.');
-    const dir = await nodeFs.promises.mkdtemp(nodePath.join(nodeOs.tmpdir(), 'aerune-video-input-'));
-    const name = safeVideoFileName(video.name || 'input-video');
-    const inputPath = nodePath.join(dir, name);
-    const source = video.file || video.blob;
-    await nodeFs.promises.writeFile(inputPath, Buffer.from(await source.arrayBuffer()));
-    return {
-        inputPath,
-        cleanup: async () => nodeFs.promises.rm(dir, { recursive: true, force: true }).catch(() => {})
-    };
-}
-
-async function cleanupCompressedVideo(tempDir) {
-    if (!tempDir) return;
-    try {
-        await ipcRenderer.invoke('video-compress-cleanup', tempDir);
-    } catch (e) {
-        console.warn('video-compress-cleanup:', e);
-    }
+async function canCompressVideoLocally() {
+    canCompressVideoLocally.result ??= host.video.isSupported().catch(() => false);
+    return canCompressVideoLocally.result;
 }
 
 async function compressSelectedVideoForUpload() {
     if (!selectedVideo) return null;
     const isMp4 = selectedVideo.type === 'video/mp4' || /\.mp4$/i.test(selectedVideo.name || '');
     const needsCompression = selectedVideo.needsCompression || !isMp4 || selectedVideo.size > VIDEO_UPLOAD_MAX_BYTES;
-    if (!needsCompression) return { ...selectedVideo, cleanup: async () => {} };
-    if (!canCompressVideoLocally()) throw new Error(t('video_mp4_only'));
+    if (!needsCompression) return { ...selectedVideo };
+    if (!await canCompressVideoLocally()) throw new Error(t('video_mp4_only'));
 
     const jobId = `video-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const input = await materializeVideoInput(selectedVideo);
     activeCompressionJobId = jobId;
+    let inputId = null;
 
     try {
-        const result = await ipcRenderer.invoke('video-compress-start', {
+        inputId = await host.video.register(selectedVideo.file || selectedVideo.blob);
+        const result = await host.video.compress({
             jobId,
-            inputPath: input.inputPath,
-            inputName: selectedVideo.name || 'video',
+            inputId,
             duration: selectedVideo.duration,
             maxBytes: VIDEO_UPLOAD_MAX_BYTES
         });
-        const data = await nodeFs.promises.readFile(result.outputPath);
-        await cleanupCompressedVideo(result.tempDir);
         return {
             ...selectedVideo,
-            blob: new Blob([data], { type: 'video/mp4' }),
-            name: result.name || 'aerune-video.mp4',
+            blob: new Blob([result.data], { type: 'video/mp4' }),
+            name: result.name,
             type: 'video/mp4',
-            size: result.size || data.byteLength,
+            size: result.size,
             needsCompression: false,
-            compressed: true,
-            cleanup: input.cleanup
+            compressed: true
         };
-    } catch (e) {
-        await input.cleanup();
-        throw e;
     } finally {
         activeCompressionJobId = null;
+        if (inputId) host.video.release(inputId).catch(e => console.warn('video-release:', e));
     }
 }
 
-ipcRenderer.on('video-compress-progress', (_event, data) => {
+host.video.onProgress(data => {
     if (!data || data.jobId !== activeCompressionJobId) return;
     const pct = String(Math.max(0, Math.min(100, Math.round((data.progress || 0) * 100))));
     showPostProgress(t((data.attempt || 1) > 1 ? 'video_compress_retry' : 'video_compressing', pct));
@@ -1495,24 +1443,20 @@ function readVideoMetadata(file, url) {
     });
 }
 
-async function probeVideoMetadata(file, url, sourcePath) {
+async function probeVideoMetadata(file, url) {
     try {
         return await readVideoMetadata(file, url);
     } catch (browserError) {
-        if (!canCompressVideoLocally()) throw browserError;
-        const input = await materializeVideoInput({
-            file,
-            blob: file,
-            sourcePath,
-            name: file?.name || 'input-video'
-        });
+        if (!await canCompressVideoLocally()) throw browserError;
+        let inputId = null;
         try {
-            return await ipcRenderer.invoke('video-probe', { inputPath: input.inputPath });
+            inputId = await host.video.register(file);
+            return await host.video.probe(inputId);
         } catch (probeError) {
             console.warn('video-probe:', probeError);
             throw new Error(t('video_probe_failed'));
         } finally {
-            await input.cleanup();
+            if (inputId) host.video.release(inputId).catch(e => console.warn('video-release:', e));
         }
     }
 }
@@ -1521,14 +1465,13 @@ async function processVideoFile(file) {
     if (!file) return;
     if (selectedImages.length) return alert(t('video_with_images_error'));
     const isMp4 = file.type === 'video/mp4' || /\.mp4$/i.test(file.name || '');
-    const supportsCompression = canCompressVideoLocally();
+    const supportsCompression = await canCompressVideoLocally();
     if (!isMp4 && !supportsCompression) return alert(t('video_mp4_only'));
     if (!supportsCompression && file.size > VIDEO_UPLOAD_MAX_BYTES) return alert(t('video_too_large', formatBytes(file.size)));
 
     const url = URL.createObjectURL(file);
-    const sourcePath = videoFilePath(file);
     try {
-        const meta = await probeVideoMetadata(file, url, sourcePath);
+        const meta = await probeVideoMetadata(file, url);
         if (meta.duration > 180.5) {
             URL.revokeObjectURL(url);
             return alert(t('video_too_long', formatDuration(meta.duration)));
@@ -1556,7 +1499,6 @@ async function processVideoFile(file) {
             file,
             blob: file,
             url,
-            sourcePath,
             width: meta.width,
             height: meta.height,
             duration: meta.duration,
@@ -1616,7 +1558,7 @@ function hidePostProgress() {
 
 function cancelPost() {
     if (activeCompressionJobId) {
-        ipcRenderer.invoke('video-compress-cancel', activeCompressionJobId).catch(e => console.warn('video-compress-cancel:', e));
+        host.video.cancel(activeCompressionJobId).catch(e => console.warn('video-compress-cancel:', e));
     }
     postAbortController?.abort();
 }
@@ -2657,7 +2599,7 @@ function initModules() {
                                                                         viewLoader.fetchBookmarks();
         },
         profile:   actor => viewLoader.loadProfile(actor)
-    }, ipcRenderer, nav);
+    }, saveAccounts, nav);
 }
 
 // ─── グローバル公開 (必要最小限) ──────────────────────────────────
@@ -2763,7 +2705,7 @@ function postPermalink(post) {
 }
 
 function copyPlainText(text) {
-    clipboard.writeText(String(text || ''));
+    host.copyText(String(text || '')).catch(e => console.warn('copyText:', e));
     showPostProgress(t('copied'), false);
 }
 
@@ -2778,11 +2720,40 @@ function openPostInDeepL(post) {
     const text = postText(post).trim();
     if (!text) return;
     const url = `https://www.deepl.com/translator#auto/${deeplTargetLang()}/${encodeURIComponent(text)}`;
-    shell.openExternal(url);
+    host.openExternal(url);
+}
+
+// Electron は prompt() に対応していないので、入力欄を自前で出す
+let askTextFinish = null;
+
+function askText(message) {
+    return new Promise(resolve => {
+        askTextFinish?.(null);
+        const modal = document.getElementById('ask-modal');
+        const input = document.getElementById('ask-input');
+        const previousFocus = document.activeElement;
+        document.getElementById('ask-label').textContent = message;
+        input.value = '';
+        modal.classList.remove('hidden');
+        input.focus();
+        const finish = value => {
+            modal.classList.add('hidden');
+            askTextFinish = null;
+            previousFocus?.focus?.();
+            resolve(value);
+        };
+        askTextFinish = finish;
+        document.getElementById('ask-form').onsubmit = e => {
+            e.preventDefault();
+            finish(input.value);
+        };
+        document.getElementById('ask-cancel').onclick = () => finish(null);
+        modal.onclick = e => { if (e.target === modal) finish(null); };
+    });
 }
 
 async function sendPostByDirectMessage(post) {
-    const target = prompt(t('dm_recipient_prompt'));
+    const target = await askText(t('dm_recipient_prompt'));
     if (!target) return;
     const actor = target.trim().replace(/^@/, '');
     if (!actor) return;
@@ -3064,7 +3035,7 @@ function installDelegates() {
         const a = e.target.closest('a[data-ext],a[data-search],a[data-profile]');
         if (a) {
             e.preventDefault(); e.stopPropagation();
-            if (a.dataset.ext)     shell.openExternal(a.dataset.ext);
+            if (a.dataset.ext)     host.openExternal(a.dataset.ext);
             else if (a.dataset.search)   window.execSearch(a.dataset.search);
             else if (a.dataset.profile)  window.loadProfile(a.dataset.profile);
             return;
@@ -3073,7 +3044,7 @@ function installDelegates() {
         const extBlock = actEl ? null : e.target.closest('[data-ext]:not(a)');
         if (extBlock?.dataset.ext) {
             e.preventDefault(); e.stopPropagation();
-            shell.openExternal(extBlock.dataset.ext);
+            host.openExternal(extBlock.dataset.ext);
             return;
         }
 
@@ -3848,8 +3819,6 @@ async function sendPost() {
         if (btn) btn.disabled = false;
         isPosting = false;
         postAbortController = null;
-        try { await preparedVideo?.cleanup?.(); }
-        catch (cleanupError) { console.warn('video input cleanup:', cleanupError); }
         if (!els.postProgress?.classList.contains('hidden') && !selectedVideo) hidePostProgress();
     }
 }
@@ -3868,7 +3837,7 @@ async function login() {
         if (res.success) {
             savedAccounts = savedAccounts.filter(a => a.did !== res.data.did);
             savedAccounts.push(res.data);
-            await ipcRenderer.invoke('save-session', savedAccounts);
+            await saveAccounts(savedAccounts);
 
             // 💡 ログイン成功したら入力欄を空にする
             document.getElementById('id').value = '';
@@ -3880,7 +3849,7 @@ async function login() {
         const errStr = String(e.message || e).toLowerCase();
         
         if (errStr.includes('app password')) {
-            if (confirm(t('login_app_pw_req'))) shell.openExternal('https://bsky.app/settings/app-passwords');
+            if (confirm(t('login_app_pw_req'))) host.openExternal('https://bsky.app/settings/app-passwords');
         } else if (errStr.includes('invalid identifier or password') || errStr.includes('unauthorized') || errStr.includes('authentication required')) {
             alert(t('login_invalid'));
         } else if (errStr.includes('rate limit')) {
@@ -3889,7 +3858,7 @@ async function login() {
             alert(t('login_network'));
         } else {
             const msg = `${t('login_failed')}\n\n${t('error_details')}\n${e.message || e}\n\n${t('login_unknown')}`;
-            if (confirm(msg)) shell.openExternal('https://bsky.app');
+            if (confirm(msg)) host.openExternal('https://bsky.app');
         }
     } finally {
         btn.disabled = false;
@@ -4001,11 +3970,27 @@ function renderLocalListSettings() {
     }).join('');
 }
 
+// 保存できなかったことを黙っていると、次の起動で急にログアウトしたように見える
+async function saveAccounts(accounts) {
+    const saved = await host.saveSession(accounts);
+    if (!saved) alert(t('session_save_failed'));
+    return saved;
+}
+
+async function loadSavedAccounts() {
+    for (;;) {
+        const { status, accounts } = await host.loadSession();
+        if (status !== 'unreadable') return accounts;
+        // やり直さずにログインしても、読めなかったファイルの控えは残る
+        if (!confirm(t('session_unreadable'))) return null;
+    }
+}
+
 async function removeSavedAccount(did) {
     if (!did || !confirm(t('account_remove_confirm'))) return;
     const wasCurrent = did === currentDid;
     savedAccounts = savedAccounts.filter(acc => acc.did !== did);
-    await ipcRenderer.invoke('save-session', savedAccounts);
+    await saveAccounts(savedAccounts);
     renderAccountList();
     renderSettingsAccounts();
     renderLocalListSettings();
@@ -4043,7 +4028,7 @@ async function clearAppCache() {
         console.warn('clear renderer cache:', e);
     }
     try {
-        await ipcRenderer.invoke('clear-cache');
+        await host.clearCache();
     } catch (e) {
         console.warn('clear electron cache:', e);
     }
@@ -4896,7 +4881,7 @@ async function initApp() {
     applyTranslations();
 
     const aboutVersion = get('about-version');
-    if (aboutVersion) aboutVersion.textContent = `v${appPackage.version}`;
+    if (aboutVersion) aboutVersion.textContent = `v${AERUNE_VERSION}`;
 
     document.querySelectorAll('[data-i18n="settings_mutes"]').forEach(el => {
         el.style.cursor = 'pointer'; el.style.color = 'var(--bsky-blue)';
@@ -5060,7 +5045,9 @@ async function initApp() {
         if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && document.activeElement === els.postInput) {
             e.preventDefault(); sendPost();
         }
-        if (e.key === 'Escape') {
+        if (e.key === 'Escape' && askTextFinish) {
+            askTextFinish(null);
+        } else if (e.key === 'Escape') {
             resetPostForm();
             els.quoteModal?.classList.add('hidden');
             if (reportDialogFinish) reportDialogFinish(null);
@@ -5109,7 +5096,7 @@ async function initApp() {
 
     // セッション復元
     try {
-        const data = await ipcRenderer.invoke('load-session');
+        const data = await loadSavedAccounts();
         if (data && (Array.isArray(data) ? data.length : data.did)) {
             savedAccounts = Array.isArray(data) ? data : [data];
             await switchAccount(savedAccounts[0].did);

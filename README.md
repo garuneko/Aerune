@@ -22,7 +22,7 @@ sudo xattr -rd com.apple.quarantine "/Applications/Aerune.app"
 
 ## 動作環境
 - **Windows**: Windows 10以降
-- **macOS**: macOS 11 (Big Sur) 以降
+- **macOS**: macOS 13 (Ventura) 以降
 
 ## 画像透かし
 
@@ -92,7 +92,7 @@ sudo xattr -rd com.apple.quarantine "/Applications/Aerune.app"
 ## System Requirements
 
 - **Windows**: Windows 10 or later
-- **macOS**: macOS 11 (Big Sur) or later
+- **macOS**: macOS 13 (Ventura) or later
 
 ## Image Watermarking
 

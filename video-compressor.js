@@ -1,12 +1,18 @@
 const { app } = require('electron');
 const { spawn } = require('child_process');
+const { randomUUID } = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
 const MAX_UPLOAD_BYTES = 100000000;
 const activeJobs = new Map();
+const inputs = new Map(); // 受付番号 → { path, tempDir }
 const ffmpegChecks = new Map();
+const TEMP_PREFIX = 'aerune-video-';
+// 動画の中に書かれた参照先を、ネットワークへ取りに行かせない
+const INPUT_LIMITS = ['-protocol_whitelist', 'file'];
+const LEFTOVER_AGE_MS = 24 * 60 * 60 * 1000;
 const FORBIDDEN_FFMPEG_FLAGS = [
     '--enable-gpl',
     '--enable-nonfree',
@@ -25,12 +31,72 @@ function bundledFfmpegPath() {
     return path.join(__dirname, 'vendor', 'ffmpeg', platformDir, exe);
 }
 
-function assertInsideTemp(dir) {
-    const resolved = path.resolve(dir || '');
-    const tmp = path.resolve(os.tmpdir());
-    if (!resolved.startsWith(tmp + path.sep) || !path.basename(resolved).startsWith('aerune-video-')) {
-        throw new Error('Refusing to clean an unexpected directory.');
+function isSupported() {
+    const key = ffmpegPlatformKey();
+    return (key === 'darwin-arm64' || key === 'win32-x64') && fs.existsSync(bundledFfmpegPath());
+}
+
+function safeInputName(name) {
+    return String(name || '').replace(/[^\w.-]+/g, '_').replace(/^\.+/, '').slice(-80) || 'input-video';
+}
+
+// Windowsでは、使い終わった直後のファイルをすぐ消せないことがある
+function removeTempDir(dir) {
+    return fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+        .catch(e => console.warn('video temp:', e?.message || e));
+}
+
+// 前回の終了時に消せなかった一時フォルダを片付ける。使用中のものを消さないよう、1日以上前のものだけ。
+async function removeLeftovers(tempRoot = os.tmpdir(), now = Date.now()) {
+    const entries = await fs.promises.readdir(tempRoot, { withFileTypes: true });
+    for (const entry of entries) {
+        if (!entry.isDirectory() || !entry.name.startsWith(TEMP_PREFIX)) continue;
+        const dir = path.join(tempRoot, entry.name);
+        const stat = await fs.promises.stat(dir).catch(() => null);
+        if (stat && now - stat.mtimeMs > LEFTOVER_AGE_MS) await removeTempDir(dir);
     }
+}
+
+// 場所の分かるファイルはそのまま使い、貼り付けられた動画は一時フォルダに書き出す
+async function registerInput(source = {}) {
+    const inputId = randomUUID();
+    if (source.path) {
+        const stat = await fs.promises.stat(source.path);
+        if (!path.isAbsolute(source.path) || !stat.isFile()) throw new Error('Input video file was not found.');
+        inputs.set(inputId, { path: source.path, tempDir: null });
+        return inputId;
+    }
+    if (!source.data?.byteLength) throw new Error('Video source is missing.');
+    const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), `${TEMP_PREFIX}input-`));
+    const inputPath = path.join(tempDir, safeInputName(source.name));
+    inputs.set(inputId, { path: inputPath, tempDir });
+    try {
+        await fs.promises.writeFile(inputPath, source.data);
+    } catch (error) {
+        await releaseInput(inputId);
+        throw error;
+    }
+    return inputId;
+}
+
+async function releaseInput(inputId) {
+    const input = inputs.get(inputId);
+    if (!input) return false;
+    inputs.delete(inputId);
+    if (input.tempDir) await removeTempDir(input.tempDir);
+    return true;
+}
+
+function inputPathOf(inputId) {
+    const inputPath = inputs.get(inputId)?.path;
+    if (!inputPath || !fs.existsSync(inputPath)) throw new Error('Input video file was not found.');
+    return inputPath;
+}
+
+function cancelledError() {
+    const error = new Error('Video compression cancelled.');
+    error.name = 'AbortError';
+    return error;
 }
 
 function runProcess(exe, args, options = {}) {
@@ -57,9 +123,7 @@ function runProcess(exe, args, options = {}) {
         child.on('error', reject);
         child.on('close', code => {
             if (job?.cancelled) {
-                const err = new Error('Video compression cancelled.');
-                err.name = 'AbortError';
-                reject(err);
+                reject(cancelledError());
                 return;
             }
             if (code === 0) resolve({ stdout, stderr });
@@ -205,12 +269,11 @@ function parseProbeMetadata(rawText) {
     return { width, height, duration };
 }
 
-async function probeVideo(_event, options = {}) {
+async function probeVideo(inputId) {
     const ffmpegPath = bundledFfmpegPath();
     await ensureFfmpegCapabilities(ffmpegPath);
-    const inputPath = options.inputPath;
-    if (!inputPath || !fs.existsSync(inputPath)) throw new Error('Input video file was not found.');
-    const result = await runProbeProcess(ffmpegPath, ['-hide_banner', '-nostdin', '-i', inputPath]);
+    const inputPath = inputPathOf(inputId);
+    const result = await runProbeProcess(ffmpegPath, ['-hide_banner', '-nostdin', ...INPUT_LIMITS, '-i', inputPath]);
     return parseProbeMetadata(`${result.stdout}\n${result.stderr}`);
 }
 
@@ -248,6 +311,7 @@ function ffmpegArgs(inputPath, outputPath, attempt, duration, encoder) {
         '-hide_banner',
         '-nostdin',
         '-y',
+        ...INPUT_LIMITS,
         '-i', inputPath,
         '-map', '0:v:0',
         '-map', '0:a:0?',
@@ -286,26 +350,32 @@ function parseProgressChunk(state, chunk) {
     }
 }
 
-async function compressVideo(event, options = {}) {
+async function compressVideo(sender, options = {}) {
     const ffmpegPath = bundledFfmpegPath();
     const capabilities = await ensureFfmpegCapabilities(ffmpegPath);
 
     const jobId = options.jobId || `video-${Date.now()}`;
     const duration = Math.max(1, Number(options.duration || 0));
     const maxBytes = Number(options.maxBytes || MAX_UPLOAD_BYTES);
-    const inputPath = options.inputPath;
-    if (!inputPath || !fs.existsSync(inputPath)) throw new Error('Input video file was not found.');
+    const inputPath = inputPathOf(options.inputId);
 
-    const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'aerune-video-'));
+    const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), TEMP_PREFIX));
     const attempts = [
         { targetBytes: 95000000, maxSide: 1280, audioBitrate: 128000 },
         { targetBytes: 90000000, maxSide: 960, audioBitrate: 128000 },
         { targetBytes: 75000000, maxSide: 720, audioBitrate: 96000 }
     ];
 
-    activeJobs.set(jobId, { child: null, cancelled: false, tempDir });
+    const job = { child: null, cancelled: false };
+    job.finished = new Promise(resolve => { job.finish = resolve; });
+    activeJobs.set(jobId, job);
+    // 終了処理の途中では、画面はもう閉じている
+    const report = data => {
+        if (!sender.isDestroyed()) sender.send('video-compress-progress', { jobId, ...data });
+    };
     try {
         for (let i = 0; i < attempts.length; i++) {
+            if (job.cancelled) throw cancelledError();
             const attempt = attempts[i];
             const outputPath = path.join(tempDir, `aerune-video-${i + 1}.mp4`);
             const progressState = {
@@ -313,72 +383,72 @@ async function compressVideo(event, options = {}) {
                 outTimeSeconds: 0,
                 emit: () => {
                     const progress = Math.max(0, Math.min(0.99, progressState.outTimeSeconds / duration));
-                    event.sender.send('video-compress-progress', { jobId, attempt: i + 1, progress });
+                    report({ attempt: i + 1, progress });
                 }
             };
-            event.sender.send('video-compress-progress', { jobId, attempt: i + 1, progress: 0 });
+            report({ attempt: i + 1, progress: 0 });
             await runProcess(ffmpegPath, ffmpegArgs(inputPath, outputPath, attempt, duration, capabilities.encoder), {
                 jobId,
                 onStdout: chunk => parseProgressChunk(progressState, chunk)
             });
             const stat = await fs.promises.stat(outputPath);
-            event.sender.send('video-compress-progress', { jobId, attempt: i + 1, progress: 1, size: stat.size });
+            report({ attempt: i + 1, progress: 1, size: stat.size });
             if (stat.size <= maxBytes) {
                 return {
-                    outputPath,
-                    tempDir,
+                    data: await fs.promises.readFile(outputPath),
                     size: stat.size,
-                    attempt: i + 1,
-                    maxSide: attempt.maxSide,
                     name: 'aerune-video.mp4'
                 };
             }
         }
         throw new Error('Compressed video still exceeds the Bluesky 100MB limit.');
-    } catch (error) {
-        await fs.promises.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-        throw error;
     } finally {
+        await removeTempDir(tempDir);
         activeJobs.delete(jobId);
+        job.finish();
     }
+}
+
+// child.killed は「合図を送れたか」なので、終わったかどうかは終了コードで見る
+function isRunning(child) {
+    return Boolean(child) && child.exitCode === null && child.signalCode === null;
+}
+
+function stopJob(job) {
+    job.cancelled = true;
+    const { child } = job;
+    if (!isRunning(child)) return;
+    child.kill('SIGTERM');
+    setTimeout(() => { if (isRunning(child)) child.kill('SIGKILL'); }, 2000).unref();
 }
 
 function cancelCompression(jobId) {
     const job = activeJobs.get(jobId);
     if (!job) return false;
-    job.cancelled = true;
-    if (job.child && !job.child.killed) {
-        job.child.kill('SIGTERM');
-        setTimeout(() => {
-            if (job.child && !job.child.killed) job.child.kill('SIGKILL');
-        }, 2000);
-    }
+    stopJob(job);
     return true;
 }
 
-async function cleanupCompression(tempDir) {
-    assertInsideTemp(tempDir);
-    await fs.promises.rm(tempDir, { recursive: true, force: true });
-    return true;
+function hasWork() {
+    return activeJobs.size > 0 || inputs.size > 0;
 }
 
-async function cleanupAllActiveJobs() {
+// 圧縮が終わるのを待ってから、入力側の一時ファイルを消す
+async function cleanupAll() {
     const jobs = Array.from(activeJobs.values());
-    for (const job of jobs) {
-        job.cancelled = true;
-        if (job.child && !job.child.killed) job.child.kill('SIGTERM');
-        if (job.tempDir) {
-            await fs.promises.rm(job.tempDir, { recursive: true, force: true }).catch(() => {});
-        }
-    }
-    activeJobs.clear();
+    jobs.forEach(stopJob);
+    await Promise.all(jobs.map(job => job.finished));
+    await Promise.all(Array.from(inputs.keys(), releaseInput));
 }
 
 module.exports = {
-    bundledFfmpegPath,
+    isSupported,
+    registerInput,
+    releaseInput,
     probeVideo,
     compressVideo,
     cancelCompression,
-    cleanupCompression,
-    cleanupAllActiveJobs
+    hasWork,
+    cleanupAll,
+    removeLeftovers
 };

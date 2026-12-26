@@ -2,6 +2,7 @@
 <html>
 <head>
     <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src https: blob:; connect-src https: blob:; base-uri 'none'; form-action 'none'">
     <title>Aerune</title>
     <link rel="stylesheet" href="style.css">
     <style>
@@ -177,8 +178,19 @@
         </div>
     </div>
     
+    <div id="ask-modal" class="hidden">
+        <form id="ask-form" class="modal-content report-content">
+            <label id="ask-label" for="ask-input"></label>
+            <input type="text" id="ask-input" autocomplete="off" spellcheck="false">
+            <div class="report-actions">
+                <button type="button" id="ask-cancel" data-i18n="cancel">キャンセル</button>
+                <button type="submit" id="ask-submit" data-i18n="dm_send">送信</button>
+            </div>
+        </form>
+    </div>
+
     <div id="ctx-menu" class="ctx-menu hidden"></div>
 
-    <script src="renderer.js"></script>
+    <script src="renderer.bundle.js"></script>
 </body>
 </html>

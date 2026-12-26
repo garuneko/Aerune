@@ -6,14 +6,14 @@ class AppActions {
      * @param {BskyAPI} api
      * @param {Function} t - 翻訳関数
      * @param {object} refresh - { timeline, bookmarks, current, profile }
-     * @param {object} ipcRenderer
+     * @param {(accounts: object[]) => Promise<boolean>} saveSession
      * @param {object} nav - Navigation インスタンス
      */
-    constructor(api, t, refresh, ipcRenderer, nav) {
+    constructor(api, t, refresh, saveSession, nav) {
         this.api = api;
         this.t = t;
         this.refresh = refresh;
-        this.ipc = ipcRenderer;
+        this.saveSession = saveSession;
         this.nav = nav;
     }
 
@@ -179,7 +179,7 @@ async doLike(uri, cid, likeUri) {
     async logout(currentDid, savedAccounts, onEmpty, onSwitch) {
         if (!confirm(this.t('logout_confirm'))) return;
         const newAccounts = savedAccounts.filter(acc => acc.did !== currentDid);
-        await this.ipc.invoke('save-session', newAccounts);
+        await this.saveSession(newAccounts);
         if (newAccounts.length > 0) {
             onSwitch(newAccounts[0].did, newAccounts);
         } else {

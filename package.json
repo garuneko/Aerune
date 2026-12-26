@@ -1,67 +1,43 @@
 {
   "name": "aerune",
   "productName": "Aerune",
-  "version": "2.5.9",
+  "version": "2.6.0",
   "description": "Bluesky Client Aerune",
   "main": "main.js",
   "author": "garu neko",
   "license": "MIT",
   "scripts": {
+    "bundle": "node scripts/bundle.js",
+    "prestart": "npm run bundle",
     "start": "electron .",
     "dist": "electron-builder",
     "build": "electron-builder",
     "test": "node --test"
   },
-  "dependencies": {
-    "@atproto/api": "^0.13.20"
-  },
   "devDependencies": {
+    "@atproto/api": "^0.13.20",
     "@electron/notarize": "^2.2.1",
-    "electron": "^34.0.0",
-    "electron-builder": "^24.13.3"
+    "electron": "45.8.2",
+    "electron-builder": "^24.13.3",
+    "esbuild": "^0.28.2"
   },
   "build": {
     "appId": "com.garuneko.app",
+    "beforePack": "scripts/bundle.js",
     "files": [
-      "actions.js",
       "Aerunelogo.png",
-      "bsky-api.js",
-      "constants.js",
-      "display-utils.js",
+      "external-links.js",
       "index.html",
       "main.js",
-      "navigation.js",
       "package.json",
-      "post-renderer.js",
       "preload.js",
-      "renderer.js",
+      "renderer.bundle.js",
+      "session-store.js",
       "style.css",
-      "utils.js",
+      "THIRD-PARTY-LICENSES.txt",
       "video-compressor.js",
-      "view-loader.js",
-      "!**/.DS_Store",
-      "!.build/**",
-      "!.git/**",
-      "!build/**",
-      "!dist/**",
-      "!docs/**",
-      "!licenses/**",
-      "!node_modules/**/*.d.ts",
-      "!node_modules/**/*.d.ts.map",
-      "!node_modules/**/*.map",
-      "!node_modules/**/*.ts",
-      "!node_modules/**/*.tsbuildinfo",
-      "!node_modules/**/__tests__/**",
-      "!node_modules/**/docs/**",
-      "!node_modules/**/jest.config.*",
-      "!node_modules/**/jest.setup.*",
-      "!node_modules/**/scripts/**",
-      "!node_modules/**/test/**",
-      "!node_modules/**/tests/**",
-      "!node_modules/**/tsconfig*.json",
-      "!scripts/**",
-      "!vendor/**",
-      "!main.js.sb-*"
+      "!node_modules/**",
+      "!**/.DS_Store"
     ],
     "mac": {
       "category": "public.app-category.social-networking",
@@ -92,7 +68,8 @@
             "**/*"
           ]
         }
-      ]
+      ],
+      "minimumSystemVersion": "13.0"
     },
     "win": {
       "target": "nsis",

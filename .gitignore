@@ -1,6 +1,8 @@
 node_modules/
 .build/
 dist/
+renderer.bundle.js
+THIRD-PARTY-LICENSES.txt
 out/
 release/
 coverage/

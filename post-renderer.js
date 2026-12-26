@@ -122,7 +122,7 @@ function renderEmbedVideo(video, isNsfw) {
     const openUrl = src || poster;
     return `<div class="post-video${isNsfw ? ' media-hidden' : ''}"${aspect}>` +
         (src
-            ? `<video src="${src}" ${poster ? `poster="${poster}"` : ''} controls preload="metadata" playsinline title="${alt}"></video>`
+            ? `<video src="${src}" ${poster ? `poster="${poster}"` : ''} controls preload="metadata" playsinline crossorigin="anonymous" title="${alt}"></video>`
             : `<img src="${poster}" alt="${alt}" loading="lazy" decoding="async">`) +
         (isNsfw ? `<button type="button" class="media-reveal" data-act="reveal-media">NSFW</button>` : '') +
         `<button type="button" class="video-open-btn" data-ext="${openUrl}">Open</button>` +
