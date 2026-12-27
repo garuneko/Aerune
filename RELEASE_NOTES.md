@@ -1,6 +1,6 @@
 # Aerune 2.7.0
 
-リリース日 / Release date: （公開日に記入）
+リリース日 / Release date: 2026-12-28
 
 ## 日本語
 
