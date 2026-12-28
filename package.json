@@ -1,7 +1,7 @@
 {
   "name": "aerune",
   "productName": "Aerune",
-  "version": "2.7.0",
+  "version": "2.8.0",
   "description": "Bluesky Client Aerune",
   "main": "main.js",
   "author": "garu neko",
