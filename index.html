@@ -40,6 +40,7 @@
                 <li id="nav-chat" data-i18n="nav_chat">チャット</li>
                 <li id="nav-search" data-i18n="nav_search">検索</li>
                 <li id="nav-profile" data-i18n="nav_profile">プロフィール</li>
+                <li id="nav-bookmarks" data-i18n="nav_bookmarks">ブックマーク</li>
                 <li id="nav-settings" data-i18n="nav_settings">設定</li>
             </ul>
             <div style="margin-top: auto;">
@@ -99,6 +100,9 @@
                             <option value="pt-BR" data-i18n="lang_pt-BR">Português (Brasil)</option>
                             <option value="ar" data-i18n="lang_ar">العربية</option>
                         </select>
+                    </div>
+                    <div style="margin-bottom: 20px;">
+                        <button type="button" id="menu-edit-btn" class="sidebar-action-btn" style="width:auto; padding:8px 16px;" data-i18n="menu_edit_title">メニューの編集</button>
                     </div>
                     <div style="margin-bottom: 20px;">
                         <label style="display:flex; align-items:center; font-weight:bold; cursor:pointer;">
@@ -205,6 +209,20 @@
             <div class="report-actions">
                 <button type="button" id="edit-cancel" data-i18n="cancel">キャンセル</button>
                 <button type="submit" id="edit-save">保存</button>
+            </div>
+        </form>
+    </div>
+
+    <div id="menu-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="menu-title">
+        <form id="menu-form" class="modal-content report-content">
+            <h3 id="menu-title" data-i18n="menu_edit_title">メニューの編集</h3>
+            <p class="edit-rule" data-i18n="menu_edit_note">右端のつまみをドラッグして並べ替え、チェックで表示・非表示を切り替えます。</p>
+            <ul id="menu-list" class="menu-list"></ul>
+            <p id="menu-notif-note" class="edit-rule hidden" role="status" data-i18n="menu_edit_notifications_hidden">通知を隠すと、新しい通知の印も表示されません。</p>
+            <div class="report-actions">
+                <button type="button" id="menu-reset" class="menu-reset" data-i18n="menu_edit_reset">初期設定に戻す</button>
+                <button type="button" id="menu-cancel" data-i18n="cancel">キャンセル</button>
+                <button type="submit" id="menu-done" data-i18n="menu_edit_done">完了</button>
             </div>
         </form>
     </div>

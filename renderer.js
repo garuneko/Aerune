@@ -11,6 +11,8 @@ const AppActions = require('./actions.js');
 const ViewLoader = require('./view-loader.js');
 const EditComposer = require('./edit-composer.js');
 const { canEditPost } = require('./post-edit.js');
+const MenuEditor = require('./menu-editor.js');
+const { loadMenuLayout, saveMenuLayout } = require('./menu-layout.js');
 const { addFeed, changeSavedItems, orderFeeds, pinFeed, removeFeed, sameMutedWord, savedFeeds } = require('./account-preferences.js');
 const { isLoginRejected, withUpdatedSession } = require('./saved-accounts.js');
 
@@ -97,7 +99,6 @@ const clampFontSizeLevel = (value) => {
 };
 let currentLang = normalizeLanguage(localStorage.getItem('aerune_lang') || navigator.language);
 let nsfwBlur = localStorage.getItem('aerune_nsfw_blur') !== 'false';
-let showBookmarksConfig = localStorage.getItem('aerune_show_bookmarks') !== 'false';
 let autoRefreshEnabled = localStorage.getItem('aerune_auto_refresh') !== 'false';
 let restoreScrollEnabled = localStorage.getItem('aerune_restore_scroll') !== 'false';
 let fontSizeLevel = clampFontSizeLevel(localStorage.getItem('aerune_font_size_level'));
@@ -2560,7 +2561,8 @@ function goBack() {
 }
 
 // ─── モジュール初期化 ─────────────────────────────────────────────
-let viewLoader, actions, editComposer;
+let viewLoader, actions, editComposer, menuEditor;
+const isEditing = () => !!(editComposer?.isOpen || menuEditor?.isOpen);
 
 function initModules() {
     viewLoader = new ViewLoader(api, getRenderContext, els, currentTimelineSource);
@@ -2583,6 +2585,17 @@ function initModules() {
             showToast(t('edit_saved'));
         }
     });
+    menuEditor = new MenuEditor(t, layout => {
+        saveMenuLayout(localStorage, layout);
+        applyMenuLayout();
+    });
+}
+
+function applyMenuLayout() {
+    const { order, hidden } = loadMenuLayout(localStorage);
+    const items = order.map(item => document.getElementById(`nav-${item}`));
+    items.forEach((li, index) => li.classList.toggle('hidden', hidden.has(order[index])));
+    document.querySelector('.nav-links').append(...items);
 }
 
 // ─── グローバル公開 (必要最小限) ──────────────────────────────────
@@ -4608,6 +4621,7 @@ async function initApp() {
     })();
 
     initModules();
+    applyMenuLayout();
     installDelegates();
 
     let scrollSaveTimer = null;
@@ -4663,26 +4677,6 @@ async function initApp() {
         els.viewTitle.parentNode.insertBefore(b, els.viewTitle);
     }
 
-    if (!get('nav-bookmarks')) {
-        const li = document.createElement('li');
-        li.id = 'nav-bookmarks'; li.setAttribute('data-i18n', 'nav_bookmarks');
-        li.textContent = t('nav_bookmarks');
-        li.onclick = () => { nav.push({ type: 'bookmarks' }, _activeView); updateBackBtn(); switchView('bookmarks', els.bookmarksView); viewLoader.fetchBookmarks(); };
-        li.style.display = showBookmarksConfig ? 'block' : 'none';
-        get('nav-profile')?.parentNode.insertBefore(li, get('nav-profile').nextSibling);
-    }
-
-    if (els.settingsView && !get('setting-bookmark-tab')) {
-        const h3 = els.settingsView.querySelector('h3');
-        if (h3) {
-            const bm = document.createElement('div');
-            bm.style.marginBottom = '20px';
-            bm.innerHTML = `<label style="display:flex;align-items:center;font-weight:bold;cursor:pointer;"><input type="checkbox" id="setting-bookmark-tab" style="margin-right:8px;width:18px;height:18px;" ${showBookmarksConfig?'checked':''}><span data-i18n="settings_bookmark_tab">${t('settings_bookmark_tab')}</span></label>`;
-            const sib = h3.nextElementSibling;
-            (sib?.nextElementSibling ? h3.parentNode.insertBefore(bm, sib.nextElementSibling) : h3.parentNode.appendChild(bm));
-        }
-    }
-
     if (els.settingsView && !get('setting-time-format-wrap')) {
         const wrap = document.createElement('div');
         wrap.id = 'setting-time-format-wrap';
@@ -4699,16 +4693,7 @@ async function initApp() {
             `<span data-i18n="settings_time_absolute">${t('settings_time_absolute')}</span>` +
             `</label>` +
             `</div>`;
-        const bmWrap = get('setting-bookmark-tab')?.closest('div');
-        if (bmWrap) {
-            if (bmWrap.nextElementSibling) {
-                bmWrap.parentNode.insertBefore(wrap, bmWrap.nextElementSibling);
-            } else {
-                bmWrap.parentNode.appendChild(wrap);
-            }
-        } else {
-            els.settingsView.appendChild(wrap);
-        }
+        get('menu-edit-btn').parentNode.after(wrap);
     }
 
     if (els.settingsView && !get('settings-display-panel')) {
@@ -4975,7 +4960,7 @@ async function initApp() {
         };
         // ウィンドウ全体でD&Dを監視
         document.addEventListener('dragover', e => { 
-            if (editComposer?.isOpen) return ignoreFiles(e);
+            if (isEditing()) return ignoreFiles(e);
             e.preventDefault(); e.stopPropagation(); 
             els.dropZone.style.display = 'flex'; // フォームを表示
             els.dropZone.classList.add('drag-over'); 
@@ -4985,7 +4970,7 @@ async function initApp() {
             if (e.clientX === 0 || e.clientY === 0) els.dropZone.classList.remove('drag-over'); 
         });
         document.addEventListener('drop', async e => {
-            if (editComposer?.isOpen) return ignoreFiles(e);
+            if (isEditing()) return ignoreFiles(e);
             e.preventDefault(); e.stopPropagation(); 
             els.dropZone.classList.remove('drag-over');
             els.postInput.focus(); // すぐに入力できるようフォーカス
@@ -5017,6 +5002,7 @@ async function initApp() {
     get('nav-chat')?.addEventListener('click',          () => { nav.push({type:'chat'}, _activeView); updateBackBtn(); switchView('chat', els.chatView); fetchConvos(); });
     get('nav-search')?.addEventListener('click',        () => { nav.push({type:'search'}, _activeView); updateBackBtn(); switchView('search', els.searchView); });
     get('nav-profile')?.addEventListener('click',       () => window.loadProfile(api.session.did));
+    get('nav-bookmarks')?.addEventListener('click',     () => { nav.push({type:'bookmarks'}, _activeView); updateBackBtn(); switchView('bookmarks', els.bookmarksView); viewLoader.fetchBookmarks(); });
     get('nav-settings')?.addEventListener('click',      () => { nav.push({type:'settings'}, _activeView); updateBackBtn(); switchView('settings', els.settingsView); });
 
     get('search-exec-btn')?.addEventListener('click', () => window.execSearch(undefined, false));
@@ -5041,6 +5027,7 @@ async function initApp() {
         const msg = get('settings-msg');
         if (msg) msg.textContent = '';
     });
+    get('menu-edit-btn')?.addEventListener('click', () => menuEditor.open(loadMenuLayout(localStorage)));
     get('add-account-btn')?.addEventListener('click', () => showLoginForm());
     get('logout-btn')?.addEventListener('click', () => {
         if (!currentDid) return;
@@ -5054,7 +5041,6 @@ async function initApp() {
     get('settings-save-btn')?.addEventListener('click', async () => {
         const nl  = normalizeLanguage(get('setting-lang')?.value || currentLang);
         const nb  = get('setting-nsfw')?.checked ?? nsfwBlur;
-        const nbm = get('setting-bookmark-tab')?.checked ?? showBookmarksConfig;
         const ntf = document.querySelector('input[name="aerune_time_format"]:checked')?.value || window.aeruneTimeFormat || 'relative';
         const nar = get('setting-auto-refresh')?.checked ?? autoRefreshEnabled;
         const nrs = get('setting-restore-scroll')?.checked ?? restoreScrollEnabled;
@@ -5064,14 +5050,13 @@ async function initApp() {
 
         localStorage.setItem('aerune_lang',           nl);
         localStorage.setItem('aerune_nsfw_blur',      nb.toString());
-        localStorage.setItem('aerune_show_bookmarks', nbm.toString());
         localStorage.setItem('aerune_time_format',    ntf);
         localStorage.setItem('aerune_auto_refresh',   nar.toString());
         localStorage.setItem('aerune_restore_scroll', nrs.toString());
         localStorage.setItem('aerune_image_display_style', nis);
         localStorage.setItem('aerune_font_size_level', String(nfl));
 
-        currentLang = nl; nsfwBlur = nb; showBookmarksConfig = nbm;
+        currentLang = nl; nsfwBlur = nb;
         autoRefreshEnabled = nar;
         restoreScrollEnabled = nrs;
         fontSizeLevel = nfl;
@@ -5080,7 +5065,6 @@ async function initApp() {
         saveMuteWordsFromSettings();
         saveWatermarkSettings();
         
-        get('nav-bookmarks')?.style.setProperty('display', nbm ? 'block' : 'none');
         applyTranslations();
         await refreshWatermarkedImages({ saveDraft: true });
         if (autoRefreshEnabled) startTimelinePolling();
@@ -5125,6 +5109,8 @@ async function initApp() {
             askTextFinish(null);
         } else if (e.key === 'Escape' && editComposer?.isOpen) {
             if (!e.isComposing) editComposer.cancel();
+        } else if (e.key === 'Escape' && menuEditor?.isOpen) {
+            menuEditor.close();
         } else if (e.key === 'Escape') {
             resetPostForm();
             els.quoteModal?.classList.add('hidden');
@@ -5144,7 +5130,7 @@ async function initApp() {
     });
 
     window.addEventListener('paste', async e => {
-        if (editComposer?.isOpen) return;
+        if (isEditing()) return;
         if (e.clipboardData?.files.length) {
             const files = Array.from(e.clipboardData.files);
             const imgs = files.filter(f => f.type.startsWith('image/'));

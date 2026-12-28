@@ -614,7 +614,8 @@ body[data-font-size="2"] .msg-bubble { font-size: 20px; }
 #quote-modal { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); display: flex; align-items: center; justify-content: center; z-index: 3000; }
 #report-modal:not(.hidden),
 #ask-modal:not(.hidden),
-#edit-modal:not(.hidden) { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); display: flex; align-items: center; justify-content: center; z-index: 3200; }
+#edit-modal:not(.hidden),
+#menu-modal:not(.hidden) { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); display: flex; align-items: center; justify-content: center; z-index: 3200; }
 .modal-content { background: #fff; width: 95%; max-width: 550px; padding: 20px; border-radius: 12px; position: relative; max-height: 85vh; overflow-y: auto; }
 .modal-close-btn { position: absolute; top: 10px; right: 15px; font-size: 28px; cursor: pointer; color: #999; }
 .embedded-quote { margin-top: 10px; padding: 12px; border: 1px solid var(--border-color); border-radius: 10px; background: #fafafa; cursor: pointer; }
@@ -637,6 +638,17 @@ body[data-font-size="2"] .msg-bubble { font-size: 20px; }
 .edit-image-row img { width: 56px; height: 56px; flex-shrink: 0; object-fit: cover; border-radius: 8px; background: var(--surface-muted); }
 #edit-message { margin: 8px 0 0; font-size: 13px; }
 #edit-message:empty { display: none; }
+.menu-list { list-style: none; margin: 12px 0; padding: 0; border: 1px solid var(--border-color); border-radius: 8px; }
+.menu-row { display: flex; align-items: center; min-height: 44px; padding-inline-start: 12px; }
+.menu-row + .menu-row { border-top: 1px solid var(--border-color); }
+.menu-row.dragging { background: var(--surface-accent); }
+.menu-row label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; margin: 0; padding: 10px 0; font-size: 15px; cursor: pointer; }
+.menu-row input { width: 18px; height: 18px; flex-shrink: 0; margin: 0; }
+.menu-name { flex: 1; min-width: 0; }
+.menu-fixed { color: var(--text-sub); font-size: 13px; font-weight: normal; padding-inline-end: 12px; }
+.menu-handle { width: 44px; height: 44px; border: none; background: none; color: var(--text-sub); font-size: 20px; cursor: grab; touch-action: none; }
+.menu-row.dragging .menu-handle { cursor: grabbing; }
+.report-actions .menu-reset { margin-inline-end: auto; }
 #edit-form .danger-text { color: var(--danger); }
 #edit-form textarea { resize: vertical; }
 #edit-save:not(:disabled) { border-color: var(--bsky-blue); color: var(--bsky-blue); }
