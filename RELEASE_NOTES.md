@@ -1,6 +1,6 @@
 # Aerune 2.8.0
 
-リリース日 / Release date: 未定 / TBD
+リリース日 / Release date: 2026-12-28
 
 ## 日本語
 
