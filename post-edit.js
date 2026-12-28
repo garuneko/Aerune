@@ -54,8 +54,6 @@ function graphemeLength(text) {
 }
 
 // ─── リンク・メンション・タグ ─────────────────────────────────────
-const byteLength = text => new UnicodeString(text).length;
-
 function detectTokens(text) {
     const rt = new RichText({ text });
     rt.detectFacetsWithoutResolution();
@@ -71,12 +69,47 @@ function detectTokens(text) {
 const tokensOverlapping = (tokens, start, end) => tokens.filter(token => token.start < end && token.end > start);
 const joinTexts = tokens => tokens.map(token => token.text).join('\n');
 
+function occurrences(bytes, label) {
+    const found = [];
+    for (let at = 0; at + label.length <= bytes.length; at++) {
+        if (label.every((byte, i) => bytes[at + i] === byte)) found.push(at);
+    }
+    return found;
+}
+
 /**
- * 元のリンクなどを、編集後の本文の同じ文字列の位置へ付け直す。
- * 消えた・増えた・書き換わったものがあれば null（サーバーが編集を受け付けないため）。
+ * 元の本文での位置から、編集後の本文での位置を求める関数を返す。
+ * 同じ文字列がいくつもあって、どれのことか決められないときは null になる。
+ */
+function positionMapper(oldBytes, newBytes) {
+    const shorter = Math.min(oldBytes.length, newBytes.length);
+    const shift = newBytes.length - oldBytes.length;
+    let head = 0;
+    while (head < shorter && oldBytes[head] === newBytes[head]) head++;
+    let tail = 0;
+    while (tail < shorter && oldBytes[oldBytes.length - 1 - tail] === newBytes[newBytes.length - 1 - tail]) tail++;
+
+    return (start, end) => {
+        // 書き換えた所より前なら位置はそのまま、後ろなら増減した分だけずれる
+        const beforeEdit = end <= head;
+        const afterEdit = start >= oldBytes.length - tail;
+        if (beforeEdit && (!afterEdit || shift === 0)) return start;
+        if (afterEdit && !beforeEdit) return start + shift;
+        // 前後の両方を書き換えたときは、同じ文字列の数が変わっていなければ、何番目かで決める
+        const label = oldBytes.slice(start, end);
+        const before = occurrences(oldBytes, label);
+        const after = occurrences(newBytes, label);
+        return before.length === after.length ? after[before.indexOf(start)] : null;
+    };
+}
+
+/**
+ * 元のリンクなどを、編集後の本文の同じ文字列の位置へ付け直す。並び順は変えない。
+ * 消えた・増えた・書き換わったもの、位置を決められないものがあれば null。
  */
 function moveFacets(record, newText) {
-    const oldText = new UnicodeString(record.text);
+    const oldBytes = new UnicodeString(record.text).utf8;
+    const newPosition = positionMapper(oldBytes, new UnicodeString(newText).utf8);
     const oldTokens = detectTokens(record.text);
     const newTokens = detectTokens(newText);
     const facets = (record.facets || []).map(facet => ({ ...facet, index: { ...facet.index } }));
@@ -85,16 +118,15 @@ function moveFacets(record, newText) {
 
     for (const facet of [...facets].sort((a, b) => a.index.byteStart - b.index.byteStart)) {
         const { byteStart, byteEnd } = facet.index;
-        const label = oldText.slice(byteStart, byteEnd);
-        const at = label ? newText.indexOf(label, cursor) : -1;
-        if (at < 0) return null;
-        const start = byteLength(newText.slice(0, at));
-        const end = start + byteLength(label);
+        if (!(byteStart >= 0 && byteStart < byteEnd && byteEnd <= oldBytes.length)) return null;
+        const start = newPosition(byteStart, byteEnd);
+        if (start === null || start < cursor) return null;
+        const end = start + byteEnd - byteStart;
         // 「#a」が「#ab」になったような、つながって別の物になった場合も変更とみなす
         if (joinTexts(tokensOverlapping(oldTokens, byteStart, byteEnd)) !== joinTexts(tokensOverlapping(newTokens, start, end))) return null;
         facet.index = { ...facet.index, byteStart: start, byteEnd: end };
         kept.push({ start, end });
-        cursor = at + label.length;
+        cursor = end;
     }
 
     // 元からリンクになっていなかった文字列は、そのままでよい
@@ -173,24 +205,33 @@ async function waitForEdit(api, uri, cid, { attempts, delay }) {
  * 保存先（PDS）は条件に合わない編集も受け取ってしまうので、反映されたかを必ず確かめる。
  */
 async function savePostEdit(api, post, changes, { attempts = 15, delay = 1000 } = {}) {
-    if (!canEditPost(post, api.session?.did)) throw new PostEditError('expired');
     const { rkey } = parsePostUri(post.uri);
     const current = (await api.getRepoRecord(POST_COLLECTION, rkey)).data;
     if (current.cid !== post.cid) throw new PostEditError('post-changed');
+    // 読み込みを待つ間に、時間切れやアカウントの切り替えが起きていないかも含めて確かめる
+    if (!canEditPost(post, api.session?.did)) throw new PostEditError('expired');
 
     const record = buildEditedRecord(current.value, changes);
-    let saved;
+    const notConfirmed = cause => {
+        unconfirmedUris.add(post.uri);
+        return new PostEditError('not-confirmed', cause);
+    };
+    let savedCid;
     try {
-        saved = (await api.putRepoRecord(POST_COLLECTION, rkey, record, post.cid)).data;
+        savedCid = (await api.putRepoRecord(POST_COLLECTION, rkey, record, post.cid)).data.cid;
     } catch (e) {
-        throw e?.error === 'InvalidSwap' ? new PostEditError('post-changed', e) : e;
+        if (e?.error === 'InvalidSwap') throw new PostEditError('post-changed', e);
+        if (e?.status >= 400 && e.status < 500) throw e;
+        // 返事を受け取れなかっただけで、保存は済んでいるかもしれない。保存先を読み直して確かめる
+        const stored = await api.getRepoRecord(POST_COLLECTION, rkey).then(res => res.data).catch(() => null);
+        if (!stored) throw notConfirmed(e);
+        if (stored.cid === post.cid) throw e;
+        if (stored.value.text !== record.text) throw new PostEditError('post-changed', e);
+        savedCid = stored.cid;
     }
 
-    const updated = await waitForEdit(api, post.uri, saved.cid, { attempts, delay });
-    if (!updated) {
-        unconfirmedUris.add(post.uri);
-        throw new PostEditError('not-confirmed');
-    }
+    const updated = await waitForEdit(api, post.uri, savedCid, { attempts, delay });
+    if (!updated) throw notConfirmed();
     return { ...updated, editedAt: updated.editedAt || new Date().toISOString() };
 }
 

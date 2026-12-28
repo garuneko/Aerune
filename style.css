@@ -88,6 +88,7 @@ body.rtl .svg-icon { margin-right: 0; margin-left: 4px; }
 .account-item { display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 8px; cursor: pointer; font-size: 14px; transition: background 0.2s; }
 .account-item:hover { background-color: #f1f5f9; }
 .account-item.active { background-color: #e0f2fe; border: 1px solid var(--bsky-blue); }
+.account-expired { margin-left: auto; color: #ef4444; font-size: 11px; white-space: nowrap; }
 .sidebar-action-btn { width: 100%; padding: 8px; background: none; border: 1px solid var(--border-color); border-radius: 8px; cursor: pointer; font-size: 13px; margin-bottom: 5px; transition: background 0.2s; }
 .sidebar-action-btn:hover { background-color: #f1f5f9; }
 .logout-btn { color: #ef4444; border-color: #fca5a5; }
@@ -335,6 +336,9 @@ body[data-font-size="2"] .msg-bubble { font-size: 20px; }
 }
 .login-box input { padding: 12px; border: 1px solid var(--border-color); border-radius: 8px; font-size: 14px; }
 .login-box button { background-color: var(--bsky-blue); color: white; border: none; padding: 12px; border-radius: 8px; font-size: 16px; font-weight: bold; cursor: pointer; margin-top: 10px; }
+
+.login-expired-msg { margin: 0; font-size: 13px; line-height: 1.6; }
+.login-box #login-remove-btn { margin-top: 0; background: none; color: #ef4444; font-size: 13px; }
 
 /* ドラッグ＆ドロップのエフェクト */
 .post-form-container.drag-over {

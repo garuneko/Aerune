@@ -11,15 +11,18 @@ const AppActions = require('./actions.js');
 const ViewLoader = require('./view-loader.js');
 const EditComposer = require('./edit-composer.js');
 const { canEditPost } = require('./post-edit.js');
+const { addFeed, changeSavedItems, orderFeeds, pinFeed, removeFeed, sameMutedWord, savedFeeds } = require('./account-preferences.js');
+const { isLoginRejected, withUpdatedSession } = require('./saved-accounts.js');
 
 // 本体側の窓口（preload.js）。画面から Node.js や Electron には直接触れない。
 const host = window.aeruneHost;
 
 // ─── グローバル状態 ───────────────────────────────────────────────
-const api = new BskyAPI();
+const api = new BskyAPI(handleSessionChange);
 const nav = new Navigation();
 const els = {};
 let savedAccounts = [], currentDid = null;
+const expiredDids = new Set(); // ログインし直しが必要なアカウント
 let selectedImages = [], replyTarget = null, quoteTarget = null;
 let selectedVideo = null, isPosting = false, postAbortController = null;
 let autoQuoteUrl = null, quoteResolveTimer = null, draftSaveTimer = null, watermarkRefreshTimer = null;
@@ -57,7 +60,6 @@ let watermarkPreviewSampleBlob = null;
 window.aeruneBookmarks = new Set();
 
 const feedState = {
-    preferences: [],
     savedFeeds: [],
     suggestedFeeds: [],
     searchResults: [],
@@ -672,31 +674,33 @@ function loadMuteWords() {
         localStorage.setItem(muteRulesKey(), JSON.stringify(currentMuteRules));
     }
     currentMuteWords = currentMuteRules.filter(rule => rule.targets.includes('content')).map(rule => rule.value);
-    const input = document.getElementById('setting-mute-words');
-    if (input) input.value = currentMuteWords.join('\n');
+    showMuteWordsInput();
     renderMuteRulesList();
 }
+
+const isSimpleMuteRule = rule => !rule.expiresAt
+    && rule.actorTarget === 'all'
+    && rule.targets.length === 1
+    && rule.targets[0] === 'content';
 
 function saveMuteWordsFromSettings() {
     const input = document.getElementById('setting-mute-words');
     if (!input) return;
-    const simpleRules = legacyWordsToRules(parseMuteWords(input.value));
-    const advanced = currentMuteRules.filter(rule => (
-        rule.expiresAt ||
-        rule.actorTarget !== 'all' ||
-        rule.targets.includes('tag') ||
-        !rule.targets.includes('content')
-    ));
-    writeMuteRules([...simpleRules, ...advanced]);
-    input.value = currentMuteWords.join('\n');
-    syncMuteRulesToServer().catch(e => console.warn('syncMuteRulesToServer:', e));
+    const listed = legacyWordsToRules(parseMuteWords(input.value));
+    // 欄にはほかの条件つきの語も並ぶので、すでにある語は足さない
+    const add = listed.filter(rule => !currentMuteRules.some(current => (
+        current.targets.includes('content') && current.value.toLowerCase() === rule.value.toLowerCase()
+    )));
+    const remove = currentMuteRules.filter(rule => isSimpleMuteRule(rule) && !listed.some(item => sameMutedWord(item, rule)));
+    changeMuteRules({ add, remove }).catch(e => alert(e.message || e));
 }
 
 async function syncMuteRulesFromServer() {
     try {
         const remote = await api.getMutedWords();
-        if (Array.isArray(remote) && remote.length) {
+        if (remote) {
             writeMuteRules(remote);
+            showMuteWordsInput();
             return;
         }
     } catch (e) {
@@ -705,9 +709,29 @@ async function syncMuteRulesFromServer() {
     loadMuteWords();
 }
 
-async function syncMuteRulesToServer() {
-    if (!api.session) return;
-    await api.putMutedWords(currentMuteRules.filter(rule => !ruleIsExpired(rule)));
+function showMuteWordsInput() {
+    const input = document.getElementById('setting-mute-words');
+    if (input) input.value = currentMuteWords.join('\n');
+}
+
+// 手元には先に反映し、サーバーの最新の一覧に同じ変更をする。保存できなければ元に戻す
+async function changeMuteRules({ add = [], remove = [] }) {
+    if (!add.length && !remove.length) return;
+    const did = api.session?.did;
+    const before = currentMuteRules;
+    const changed = [...add, ...remove];
+    writeMuteRules([...before.filter(rule => !changed.some(item => sameMutedWord(item, rule))), ...add]);
+    showMuteWordsInput();
+    if (!did) return;
+    try {
+        const saved = await api.changeMutedWords({ add, remove }, before);
+        if (api.session?.did === did) writeMuteRules(saved);
+    } catch (e) {
+        if (api.session?.did === did) writeMuteRules(before);
+        throw e;
+    } finally {
+        showMuteWordsInput();
+    }
 }
 
 function muteRuleExpiryLabel(rule) {
@@ -759,18 +783,14 @@ function addMuteRuleFromSettings() {
         30 * 86400000
     )).toISOString();
     const targets = target === 'both' ? ['content', 'tag'] : [target];
-    const next = currentMuteRules.filter(rule => !(rule.value.toLowerCase() === value.toLowerCase() && rule.targets.join('|') === targets.join('|')));
-    next.push({ value, targets, actorTarget: excludeFollowing ? 'exclude-following' : 'all', expiresAt });
-    writeMuteRules(next);
+    const rule = { value, targets, actorTarget: excludeFollowing ? 'exclude-following' : 'all', expiresAt };
     document.getElementById('mute-rule-value').value = '';
-    syncMuteRulesToServer().then(() => showToast(t('settings_moderation'), t('settings_saved'))).catch(e => alert(e.message || e));
+    changeMuteRules({ add: [rule] }).then(() => showToast(t('settings_moderation'), t('settings_saved'))).catch(e => alert(e.message || e));
 }
 
 function removeMuteRuleAt(index) {
     const active = currentMuteRules.filter(rule => !ruleIsExpired(rule));
-    active.splice(index, 1);
-    writeMuteRules(active);
-    syncMuteRulesToServer().catch(e => alert(e.message || e));
+    if (active[index]) changeMuteRules({ remove: [active[index]] }).catch(e => alert(e.message || e));
 }
 
 function resetTimelineNotice() {
@@ -1645,40 +1665,6 @@ function savedFeedFromGenerator(generator, pinned = false) {
     };
 }
 
-function extractSavedFeeds(preferences) {
-    for (const pref of preferences || []) {
-        if (!pref || typeof pref !== 'object') continue;
-        const type = pref.$type;
-
-        if (type === 'app.bsky.actor.defs#savedFeedsPrefV2' && Array.isArray(pref.items)) {
-            return pref.items
-                .filter(item => (item?.type || 'feed') === 'feed' && item?.value)
-                .map(item => ({
-                    id: item.id || item.value,
-                    type: 'feed',
-                    value: item.value,
-                    pinned: !!item.pinned
-                }));
-        }
-
-        if (type === 'app.bsky.actor.defs#savedFeedsPref') {
-            const pinned = Array.isArray(pref.pinned) ? pref.pinned : [];
-            const saved = Array.isArray(pref.saved) ? pref.saved : [];
-            const seen = new Set();
-            return [...pinned, ...saved]
-                .filter(uri => uri && !seen.has(uri) && seen.add(uri))
-                .map(uri => ({ id: uri, type: 'feed', value: uri, pinned: pinned.includes(uri) }));
-        }
-    }
-    return [];
-}
-
-function preservedSavedFeedItems(preferences) {
-    const pref = (preferences || []).find(p => p?.$type === 'app.bsky.actor.defs#savedFeedsPrefV2');
-    if (!pref || !Array.isArray(pref.items)) return [];
-    return pref.items.filter(item => item?.type && item.type !== 'feed');
-}
-
 async function hydrateSavedFeeds(items) {
     const uris = [...new Set(items.map(item => item.value).filter(Boolean))];
     if (!uris.length) return items;
@@ -1724,8 +1710,7 @@ async function refreshFeedPreferences() {
 
     try {
         const res = await api.getPreferences();
-        feedState.preferences = res.data.preferences || [];
-        feedState.savedFeeds = await hydrateSavedFeeds(extractSavedFeeds(feedState.preferences));
+        feedState.savedFeeds = await hydrateSavedFeeds(savedFeeds(res.data.preferences || []));
         setSelectedFeedFromStorage();
     } catch (e) {
         feedState.errorMessage = e.message || String(e);
@@ -1745,7 +1730,6 @@ async function configureFeedsForCurrentAccount(force = false) {
     }
 
     feedState.configuredDid = api.session.did;
-    feedState.preferences = [];
     feedState.savedFeeds = [];
     feedState.searchResults = [];
     feedState.searchQuery = '';
@@ -1756,34 +1740,28 @@ async function configureFeedsForCurrentAccount(force = false) {
     await loadSuggestedFeeds();
 }
 
-async function saveFeedPreferences() {
-    const preserved = preservedSavedFeedItems(feedState.preferences);
-    const prefObject = {
-        $type: 'app.bsky.actor.defs#savedFeedsPrefV2',
-        items: preserved.concat(feedState.savedFeeds.map(feed => ({
-            id: feed.id || feed.value,
-            type: 'feed',
-            value: feed.value,
-            pinned: !!feed.pinned
-        })))
+// 画面には先に反映し、サーバーの最新の一覧に同じ操作をする。保存できなければ元に戻す
+async function changeSavedFeeds(change) {
+    const did = api.session?.did;
+    const before = feedState.savedFeeds;
+    const details = new Map(before.map(feed => [feed.value, feed]));
+    const show = items => {
+        feedState.savedFeeds = items.map(item => ({ ...details.get(item.value), ...item }));
     };
-
-    const updated = (feedState.preferences || []).filter(pref => {
-        const type = pref?.$type;
-        return type !== 'app.bsky.actor.defs#savedFeedsPrefV2' &&
-            type !== 'app.bsky.actor.defs#savedFeedsPref';
-    });
-    updated.push(prefObject);
-
+    show(change(before));
     feedState.isLoading = true;
     feedState.errorMessage = '';
     renderFeedControls();
     renderFeedsView();
     try {
-        await api.putPreferences(updated);
-        feedState.preferences = updated;
+        const saved = savedFeeds(await api.updatePreferences(preferences => changeSavedItems(preferences, change)));
+        if (api.session?.did !== did) return;
+        show(saved);
+        if (saved.some(feed => !details.has(feed.value))) feedState.savedFeeds = await hydrateSavedFeeds(feedState.savedFeeds);
         setSelectedFeedFromStorage();
     } catch (e) {
+        if (api.session?.did !== did) return;
+        feedState.savedFeeds = before;
         feedState.errorMessage = e.message || String(e);
     } finally {
         feedState.isLoading = false;
@@ -1848,34 +1826,30 @@ function refreshLocalListTimelineIfActive() {
 async function addFeedByUri(uri) {
     const source = [...feedState.suggestedFeeds, ...feedState.searchResults].find(feed => feed.uri === uri);
     if (!source || feedState.savedFeeds.some(feed => feed.value === uri)) return;
-    feedState.savedFeeds.push(savedFeedFromGenerator(source));
-    await saveFeedPreferences();
+    await changeSavedFeeds(addFeed(savedFeedFromGenerator(source)));
 }
 
 async function removeFeedByUri(uri) {
-    feedState.savedFeeds = feedState.savedFeeds.filter(feed => feed.value !== uri);
     if (feedState.selectedFeed?.value === uri) {
         feedState.selectedFeed = null;
         localStorage.removeItem(feedSelectionKey());
         viewLoader.fetchTimeline();
     }
-    await saveFeedPreferences();
+    await changeSavedFeeds(removeFeed(uri));
 }
 
 async function toggleFeedPinned(uri) {
     const feed = feedState.savedFeeds.find(item => item.value === uri);
-    if (!feed) return;
-    feed.pinned = !feed.pinned;
-    await saveFeedPreferences();
+    if (feed) await changeSavedFeeds(pinFeed(uri, !feed.pinned));
 }
 
 async function moveFeed(uri, dir) {
-    const idx = feedState.savedFeeds.findIndex(feed => feed.value === uri);
+    const uris = feedState.savedFeeds.map(feed => feed.value);
+    const idx = uris.indexOf(uri);
     const next = idx + dir;
-    if (idx < 0 || next < 0 || next >= feedState.savedFeeds.length) return;
-    const [item] = feedState.savedFeeds.splice(idx, 1);
-    feedState.savedFeeds.splice(next, 0, item);
-    await saveFeedPreferences();
+    if (idx < 0 || next < 0 || next >= uris.length) return;
+    uris.splice(next, 0, ...uris.splice(idx, 1));
+    await changeSavedFeeds(orderFeeds(uris));
 }
 
 function renderFeedControls() {
@@ -3880,38 +3854,99 @@ async function login() {
     }
 }
 
-async function switchAccount(did) {
+// 切り替えられたら true。だめなら、いまのアカウントはそのまま使える
+async function resumeAccount(did) {
     const sess = savedAccounts.find(a => a.did === did);
-    if (!sess) return;
+    if (!sess) return false;
+    const savedToken = sess.refreshJwt;
     try {
         await api.resumeSession(sess);
-        currentDid = did;
-        const savedUnread = localStorage.getItem(notificationUnreadKey());
-        if (savedUnread == null) {
-            els.notifBadge?.classList.add('hidden');
-        } else {
-            setNotificationBadge(Number(savedUnread) || 0);
+        expiredDids.delete(did);
+        return true;
+    } catch (e) {
+        // 新しくなった直後に通信が切れた場合も、新しいほうを残す
+        if (sess.refreshJwt !== savedToken) await saveAccounts(savedAccounts);
+        if (isLoginRejected(e)) {
+            expiredDids.add(did);
+            return false;
         }
+        // つながらないだけなら、ログインは残っている。直ってからやり直せるようにする
+        return confirm(t('session_offline')) ? resumeAccount(did) : false;
+    }
+}
+
+async function switchAccount(did) {
+    if (await resumeAccount(did)) return openAccount(did);
+    renderAccountList();
+    if (expiredDids.has(did)) showLoginForm(did);
+    else if (!api.session) showLoginForm();
+}
+
+// 起動時や、いまのアカウントを外したあとに、使えるアカウントを開く
+async function openFirstAccount() {
+    for (const { did } of savedAccounts) {
+        if (await resumeAccount(did)) return openAccount(did);
+        if (!expiredDids.has(did)) break;
+    }
+    renderAccountList();
+    showLoginForm(savedAccounts.find(acc => expiredDids.has(acc.did))?.did);
+}
+
+async function closeCurrentAccount() {
+    api.clearSession();
+    currentDid = null;
+    stopTimelinePolling();
+    if (notifTimer) clearInterval(notifTimer);
+    notifTimer = null;
+    // 前のアカウントの画面を残さない
+    for (const id of ['profile-snippet', 'timeline']) document.getElementById(id).textContent = '';
+    renderAccountList();
+    await openFirstAccount();
+}
+
+async function openAccount(did) {
+    currentDid = did;
+    const savedUnread = localStorage.getItem(notificationUnreadKey());
+    if (savedUnread == null) {
+        els.notifBadge?.classList.add('hidden');
+    } else {
+        setNotificationBadge(Number(savedUnread) || 0);
+    }
+    stopTimelinePolling();
+    resetTimelineNotice();
+    hideLoginForm();
+    try {
         await syncMuteRulesFromServer();
         await loadWatermarkPreferences();
         api.configureSubscribedLabelers().catch(e => console.warn('configureSubscribedLabelers:', e));
-        stopTimelinePolling();
-        resetTimelineNotice();
-        els.loginForm.classList.add('hidden');
-        if (els.app) els.app.style.opacity = '1';
         await configureFeedsForCurrentAccount(true);
         await restoreDraftForCurrentAccount();
-        setupLoggedInUI();
-        renderLocalListSettings();
-        if (notifTimer) clearInterval(notifTimer);
-        notifTimer = setInterval(checkNotifs, 30000);
-    } catch { showLoginForm(); }
+    } catch (e) {
+        console.warn('openAccount:', e);
+    }
+    setupLoggedInUI();
+    renderLocalListSettings();
+    if (notifTimer) clearInterval(notifTimer);
+    notifTimer = setInterval(checkNotifs, 30000);
 }
 
-function showLoginForm() {
-    stopTimelinePolling();
+// expiredDid: ログインし直すアカウント。なければ新しく追加する画面
+function showLoginForm(expiredDid) {
+    const account = savedAccounts.find(acc => acc.did === expiredDid);
+    document.getElementById('id').value = account?.handle || '';
+    document.getElementById('pw').value = '';
+    document.getElementById('login-expired-msg').classList.toggle('hidden', !account);
+    const removeBtn = document.getElementById('login-remove-btn');
+    removeBtn.classList.toggle('hidden', !account);
+    removeBtn.dataset.did = account?.did || '';
+    if (!api.session) stopTimelinePolling();
     els.loginForm.classList.remove('hidden');
     if (els.app) els.app.style.opacity = '0.3';
+}
+
+function hideLoginForm() {
+    els.loginForm.classList.add('hidden');
+    if (els.app) els.app.style.opacity = '1';
 }
 
 function renderAccountList() {
@@ -3922,7 +3957,13 @@ function renderAccountList() {
         const d = document.createElement('div');
         d.className = `account-item${acc.did === currentDid ? ' active' : ''}`;
         d.textContent = `@${acc.handle}`;
-        d.onclick = () => { if (acc.did !== currentDid) switchAccount(acc.did); };
+        if (expiredDids.has(acc.did)) {
+            const note = document.createElement('small');
+            note.className = 'account-expired';
+            note.textContent = t('account_expired');
+            d.appendChild(note);
+        }
+        d.onclick = () => { if (acc.did !== currentDid || !api.session) switchAccount(acc.did); };
         frag.appendChild(d);
     }
     container.textContent = '';
@@ -3991,6 +4032,22 @@ async function saveAccounts(accounts) {
     return saved;
 }
 
+// 使っている間に新しくなったログイン情報を保存する。古いほうは2時間ほどで使えなくなる
+function handleSessionChange(event, session) {
+    if (event === 'expired') {
+        if (!currentDid) return;
+        expiredDids.add(currentDid);
+        renderAccountList();
+        showLoginForm(currentDid);
+        return;
+    }
+    if (event !== 'update' || !session) return;
+    const updated = withUpdatedSession(savedAccounts, session);
+    if (!updated) return;
+    savedAccounts = updated;
+    saveAccounts(savedAccounts);
+}
+
 async function loadSavedAccounts() {
     for (;;) {
         const { status, accounts } = await host.loadSession();
@@ -4003,18 +4060,13 @@ async function loadSavedAccounts() {
 async function removeSavedAccount(did) {
     if (!did || !confirm(t('account_remove_confirm'))) return;
     const wasCurrent = did === currentDid;
+    expiredDids.delete(did);
     savedAccounts = savedAccounts.filter(acc => acc.did !== did);
     await saveAccounts(savedAccounts);
     renderAccountList();
     renderSettingsAccounts();
     renderLocalListSettings();
-    if (!wasCurrent) return;
-    if (savedAccounts.length) {
-        await switchAccount(savedAccounts[0].did);
-    } else {
-        currentDid = null;
-        showLoginForm();
-    }
+    if (wasCurrent || !api.session) await closeCurrentAccount();
 }
 
 async function clearAppCache() {
@@ -4915,8 +4967,15 @@ async function initApp() {
     }
 
     if (els.dropZone) {
+        // 編集中は画像や動画を足せない。後ろの投稿欄に入ったり、画面がそのファイルに切り替わったりしないようにする
+        const ignoreFiles = e => {
+            if (!e.dataTransfer.types.includes('Files')) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'none';
+        };
         // ウィンドウ全体でD&Dを監視
         document.addEventListener('dragover', e => { 
+            if (editComposer?.isOpen) return ignoreFiles(e);
             e.preventDefault(); e.stopPropagation(); 
             els.dropZone.style.display = 'flex'; // フォームを表示
             els.dropZone.classList.add('drag-over'); 
@@ -4926,6 +4985,7 @@ async function initApp() {
             if (e.clientX === 0 || e.clientY === 0) els.dropZone.classList.remove('drag-over'); 
         });
         document.addEventListener('drop', async e => {
+            if (editComposer?.isOpen) return ignoreFiles(e);
             e.preventDefault(); e.stopPropagation(); 
             els.dropZone.classList.remove('drag-over');
             els.postInput.focus(); // すぐに入力できるようフォーカス
@@ -4942,7 +5002,12 @@ async function initApp() {
 
     // ─── イベントリスナー ──────────────────────────────────────────
     get('login-btn')?.addEventListener('click', login);
-    get('login-cancel-btn')?.addEventListener('click', () => { els.loginForm.classList.add('hidden'); if (els.app) els.app.style.opacity = '1'; });
+    get('login-cancel-btn')?.addEventListener('click', hideLoginForm);
+    get('login-remove-btn')?.addEventListener('click', async e => {
+        const { did } = e.currentTarget.dataset;
+        await removeSavedAccount(did);
+        if (api.session && !savedAccounts.some(acc => acc.did === did)) hideLoginForm();
+    });
     get('post-btn')?.addEventListener('click', sendPost);
 
     get('nav-home')?.addEventListener('click',          () => { nav.push({type:'home'}, _activeView); updateBackBtn(); switchView('home', els.timelineDiv); viewLoader.fetchTimeline(); });
@@ -4976,17 +5041,14 @@ async function initApp() {
         const msg = get('settings-msg');
         if (msg) msg.textContent = '';
     });
-    get('add-account-btn')?.addEventListener('click', () => { 
-        document.getElementById('id').value = '';
-        document.getElementById('pw').value = '';
-        els.loginForm.classList.remove('hidden'); 
-        if (els.app) els.app.style.opacity = '0.3'; 
-    });
+    get('add-account-btn')?.addEventListener('click', () => showLoginForm());
     get('logout-btn')?.addEventListener('click', () => {
-        actions.logout(currentDid, savedAccounts,
-            () => { currentDid = null; const al = get('account-list'); if (al) al.textContent = ''; showLoginForm(); },
-            (did, accounts) => { savedAccounts = accounts; switchAccount(did); }
-        );
+        if (!currentDid) return;
+        actions.logout(currentDid, savedAccounts, accounts => {
+            expiredDids.delete(currentDid);
+            savedAccounts = accounts;
+            return closeCurrentAccount();
+        });
     });
 
     get('settings-save-btn')?.addEventListener('click', async () => {
@@ -5082,6 +5144,7 @@ async function initApp() {
     });
 
     window.addEventListener('paste', async e => {
+        if (editComposer?.isOpen) return;
         if (e.clipboardData?.files.length) {
             const files = Array.from(e.clipboardData.files);
             const imgs = files.filter(f => f.type.startsWith('image/'));
@@ -5115,7 +5178,7 @@ async function initApp() {
         const data = await loadSavedAccounts();
         if (data && (Array.isArray(data) ? data.length : data.did)) {
             savedAccounts = Array.isArray(data) ? data : [data];
-            await switchAccount(savedAccounts[0].did);
+            await openFirstAccount();
         } else { showLoginForm(); }
     } catch { showLoginForm(); }
 }

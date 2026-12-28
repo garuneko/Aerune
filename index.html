@@ -147,12 +147,14 @@
 <div class="login-box">
     <img src="Aerunelogo.png" style="width: 80px; margin: 0 auto 10px; display: block; border-radius: 12px;">
     <h2 style="text-align: center;" data-i18n="login_title">ログイン</h2>
+    <p id="login-expired-msg" class="login-expired-msg hidden" data-i18n="login_expired"></p>
     <input type="text" id="id" data-i18n-placeholder="login_id">
     <input type="password" id="pw" data-i18n-placeholder="login_pw">
     <div style="display: flex; gap: 10px; margin-top: 10px;">
         <button id="login-btn" style="flex: 1;" data-i18n="login_btn">ログイン</button>
         <button id="login-cancel-btn" style="flex: 1; background: #ccc; color: #333;" data-i18n="cancel">キャンセル</button>
     </div>
+    <button id="login-remove-btn" class="hidden" type="button" data-i18n="login_remove"></button>
 </div>
 </div>
     <div id="image-modal" class="hidden">

@@ -2,11 +2,15 @@
 // BskyAgent の薄いラッパー。actions.js や view-loader.js から使用
 
 const { BskyAgent, RichText } = require('@atproto/api');
+const { changeLabelers, changeMutedWords, labelerDids, mutedWords } = require('./account-preferences.js');
 
 class BskyAPI {
-    constructor() {
-        this.agent = new BskyAgent({ service: 'https://bsky.social' });
+    // onSessionChange(event, session): ログイン情報が更新されたり、期限が切れたりしたときに呼ばれる
+    constructor(onSessionChange) {
+        this._onSessionChange = onSessionChange;
+        this.agent = this._createAgent();
         this.chatAgent = null;
+        this._preferencesQueue = Promise.resolve();
         this.RichText = RichText;
     }
 
@@ -22,23 +26,66 @@ class BskyAPI {
     }
 
     // ─── ログイン / セッション ─────────────────────────────────────
+    _createAgent(fetchHandler) {
+        const agent = new BskyAgent({
+            service: 'https://bsky.social',
+            fetch: fetchHandler,
+            persistSession: (event, session) => {
+                // 切り替えに失敗したアカウントのことで、いまのアカウントを期限切れにしない
+                if (event === 'update' || agent === this.agent) this._onSessionChange?.(event, session);
+            }
+        });
+        return agent;
+    }
+
+    // 成功するまで、いまのアカウントの接続は手放さない
     async login(identifier, password) {
-        const res = await this.agent.login({ identifier, password });
-        this._initChatAgent();
+        const agent = this._createAgent();
+        const res = await agent.login({ identifier, password });
+        this._useAgent(agent);
         return res;
     }
 
     async resumeSession(sessionData) {
-        const res = await this.agent.resumeSession(sessionData);
+        // ライブラリは更新の失敗をどれも「期限切れ」にするので、つながらなかっただけかを自分で見分ける
+        let connectionError = null;
+        const agent = this._createAgent(async (...args) => {
+            connectionError = null;
+            try {
+                const res = await fetch(...args);
+                if (res.status === 429 || res.status >= 500) {
+                    connectionError = Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
+                }
+                return res;
+            } catch (e) {
+                connectionError = e;
+                throw e;
+            }
+        });
+        try {
+            const res = await agent.resumeSession(sessionData);
+            this._useAgent(agent);
+            return res;
+        } catch (e) {
+            throw connectionError || e;
+        }
+    }
+
+    // ログアウトしたあとに、前のアカウントで通信しないようにする
+    clearSession() {
+        this._useAgent(this._createAgent());
+    }
+
+    _useAgent(agent) {
+        this.agent = agent;
         this._initChatAgent();
-        return res;
     }
 
     _initChatAgent() {
         this.chatAgent = this.agent.withProxy('bsky_chat', 'did:web:api.bsky.chat');
     }
 
-    async _xrpc(endpoint, query = undefined, options = {}) {
+    async _xrpc(endpoint, query = undefined, options = {}, isRetry = false) {
         const url = new URL(`${this.pdsUrl}/xrpc/${endpoint}`);
         if (query) {
             for (const [key, value] of Object.entries(query)) {
@@ -65,6 +112,11 @@ class BskyAPI {
         if (text) {
             try { data = JSON.parse(text); }
             catch { data = { message: text }; }
+        }
+        // 期限切れなら、ログイン情報を新しくして一度だけやり直す（agent を通さない通信なので自分で行う）
+        if (res.status === 400 && data?.error === 'ExpiredToken' && !isRetry && this.session) {
+            await this.agent.sessionManager.refreshSession();
+            if (this.session) return this._xrpc(endpoint, query, options, true);
         }
         if (!res.ok) {
             const message = data?.message || data?.error || `HTTP ${res.status}`;
@@ -100,26 +152,29 @@ class BskyAPI {
         });
     }
 
-    async getMutedWords() {
-        const res = await this.getPreferences();
-        const pref = (res.data.preferences || []).find(p => p.$type === 'app.bsky.actor.defs#mutedWordsPref');
-        return pref?.items || [];
-    }
-
-    async putMutedWords(items) {
-        const res = await this.getPreferences();
-        const preferences = (res.data.preferences || [])
-            .filter(p => p.$type !== 'app.bsky.actor.defs#mutedWordsPref');
-        const normalizedItems = (items || []).map(item => {
-            const next = { ...item };
-            if (!next.expiresAt) delete next.expiresAt;
+    // 最新の設定を読み、change が返した内容を保存する。読めなければ何も書かない。
+    // 続けて変えても前の変更を消さないように、1つずつ順に行う
+    updatePreferences(change) {
+        const did = this.session?.did;
+        const run = this._preferencesQueue.then(async () => {
+            const { data } = await this.getPreferences();
+            if (!Array.isArray(data?.preferences)) throw new Error('Preferences could not be read.');
+            if (!did || this.session?.did !== did) throw new Error('The account was changed.');
+            const next = change(data.preferences);
+            await this.putPreferences(next);
             return next;
         });
-        preferences.push({
-            $type: 'app.bsky.actor.defs#mutedWordsPref',
-            items: normalizedItems
-        });
-        return await this.putPreferences(preferences);
+        this._preferencesQueue = run.catch(() => {});
+        return run;
+    }
+
+    async getMutedWords() {
+        const res = await this.getPreferences();
+        return mutedWords(res.data.preferences || []);
+    }
+
+    async changeMutedWords(change, localWords) {
+        return mutedWords(await this.updatePreferences(preferences => changeMutedWords(preferences, change, localWords)));
     }
 
     async getListMutes(limit = 50, cursor = undefined) {
@@ -175,14 +230,9 @@ class BskyAPI {
         return await this._xrpc('app.bsky.labeler.getServices', { dids });
     }
 
-    labelerDids(preferences) {
-        const pref = [...(preferences || [])].reverse().find(p => p.$type === 'app.bsky.actor.defs#labelersPref');
-        return (pref?.labelers || []).map(l => l.did).filter(Boolean);
-    }
-
     async getSubscribedLabelerDids() {
         const res = await this.getPreferences();
-        return this.labelerDids(res.data.preferences || []);
+        return labelerDids(res.data.preferences || []);
     }
 
     async configureSubscribedLabelers() {
@@ -191,33 +241,21 @@ class BskyAPI {
         return dids;
     }
 
-    async setSubscribedLabelers(dids) {
-        const res = await this.getPreferences();
-        const uniqueDids = [...new Set((dids || []).filter(Boolean))];
-        const preferences = (res.data.preferences || [])
-            .filter(p => p.$type !== 'app.bsky.actor.defs#labelersPref');
-        preferences.push({
-            $type: 'app.bsky.actor.defs#labelersPref',
-            labelers: uniqueDids.map(did => ({ did }))
-        });
-        const result = await this.putPreferences(preferences);
-        this.agent.configureLabelers?.(uniqueDids);
-        return result;
+    async _changeSubscribedLabelers(change) {
+        const dids = labelerDids(await this.updatePreferences(preferences => changeLabelers(preferences, change)));
+        this.agent.configureLabelers?.(dids);
     }
 
     async subscribeLabeler(didOrHandle) {
         const did = String(didOrHandle || '').startsWith('did:')
             ? didOrHandle
             : (await this.resolveHandle(String(didOrHandle || '').replace(/^@/, ''))).data.did;
-        const dids = await this.getSubscribedLabelerDids();
-        if (!dids.includes(did)) dids.push(did);
-        await this.setSubscribedLabelers(dids);
+        await this._changeSubscribedLabelers(dids => [...dids, did]);
         return did;
     }
 
     async unsubscribeLabeler(did) {
-        const dids = (await this.getSubscribedLabelerDids()).filter(item => item !== did);
-        return await this.setSubscribedLabelers(dids);
+        await this._changeSubscribedLabelers(dids => dids.filter(item => item !== did));
     }
 
     async getFeedGenerators(uris) {

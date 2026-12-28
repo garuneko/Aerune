@@ -176,15 +176,11 @@ async doLike(uri, cid, likeUri) {
     }
 
     // ─── Logout ──────────────────────────────────────────────────
-    async logout(currentDid, savedAccounts, onEmpty, onSwitch) {
+    async logout(currentDid, savedAccounts, onLogout) {
         if (!confirm(this.t('logout_confirm'))) return;
         const newAccounts = savedAccounts.filter(acc => acc.did !== currentDid);
         await this.saveSession(newAccounts);
-        if (newAccounts.length > 0) {
-            onSwitch(newAccounts[0].did, newAccounts);
-        } else {
-            onEmpty();
-        }
+        await onLogout(newAccounts);
     }
 
     // ─── ミュートリスト表示 ───────────────────────────────────────
